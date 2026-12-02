@@ -44,12 +44,15 @@ public sealed class PurchaseTrackingTests
         var stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
         Assert.False(stock.GetProperty("canAllocate").GetBoolean());
         var rows = stock.GetProperty("lines");
+        Assert.Equal(2, rows[0].GetProperty("stockQuantity").GetInt32());
+        Assert.Equal(2, rows[1].GetProperty("stockQuantity").GetInt32());
         Assert.Equal(1, rows[0].GetProperty("availableQuantity").GetInt32());
         Assert.Equal(1, rows[1].GetProperty("availableQuantity").GetInt32());
         Assert.Equal(1, rows[1].GetProperty("missingQuantity").GetInt32());
         var unrestricted = await Create(f, ("ANY", 1, null), ("SPECIFIC", 2, "CAT_ROLE"));
         stock = await Read(await f.Staff.GetAsync(Root + "/" + unrestricted + "/stock"));
         Assert.False(stock.GetProperty("canAllocate").GetBoolean());
+        Assert.Equal(2, stock.GetProperty("lines")[0].GetProperty("stockQuantity").GetInt32());
         Assert.Equal(1, stock.GetProperty("lines")[0].GetProperty("missingQuantity").GetInt32());
         await Expect(await f.Department.GetAsync(Root + "/" + code + "/stock"), HttpStatusCode.Forbidden);
         await Expect(await f.ForeignStaff.GetAsync(Root + "/" + code + "/stock"), HttpStatusCode.Forbidden);
@@ -67,6 +70,7 @@ public sealed class PurchaseTrackingTests
         });
         var stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
         Assert.Equal(0, stock.GetProperty("lines")[0].GetProperty("availableQuantity").GetInt32());
+        Assert.Equal(0, stock.GetProperty("lines")[0].GetProperty("stockQuantity").GetInt32());
         await f.InDb(async db => {
             var device = await db.Devices.SingleAsync(d => d.DeviceCode == "TB-ROLE-002"); device.Condition = DeviceCondition.Good;
             db.Add(new DeviceOperationHold { DeviceCode = device.DeviceCode, DeviceId = device.Id,
@@ -75,6 +79,7 @@ public sealed class PurchaseTrackingTests
         });
         stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
         Assert.Equal(0, stock.GetProperty("lines")[0].GetProperty("availableQuantity").GetInt32());
+        Assert.Equal(0, stock.GetProperty("lines")[0].GetProperty("stockQuantity").GetInt32());
     }
 
     [PostgreSqlFact]

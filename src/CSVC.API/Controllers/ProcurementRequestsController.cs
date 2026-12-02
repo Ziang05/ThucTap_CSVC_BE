@@ -23,6 +23,8 @@ public sealed class ProcurementRequestsController(IProcurementRequestService ser
     { await service.ReceivePurchaseAsync(code, input, ct); return NoContent(); }
     [HttpGet("assignees")]
     public async Task<IActionResult> Assignees(CancellationToken ct) => Ok(await service.AssigneesAsync(ct));
+    [HttpGet("task-assignees")]
+    public async Task<IActionResult> TaskAssignees(CancellationToken ct) => Ok(await service.TaskAssigneesAsync(ct));
     [HttpGet("workload")]
     public async Task<IActionResult> Workload(CancellationToken ct) => Ok(await service.WorkloadAsync(ct));
     [HttpPost("{code}/assignment")]

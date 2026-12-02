@@ -29,6 +29,7 @@ public sealed partial class MaterialService
             await FillDocumentAsync(doc, input, actor, token);
             await documents.AddAsync(doc, token);
             await DocumentAuditAsync(doc, actor, "CREATED", null, null, null, token);
+            if (doc.ProcurementRequestId is { } sourceId) await procurement.RefreshPurchaseAsync(sourceId, actor.Id, token);
             return doc.Code;
         }, ct);
         return await GetDocumentAsync(code, ct);
@@ -154,7 +155,7 @@ public sealed partial class MaterialService
         var actor = await access.RequireAsync(token, allowDepartment: action == "receive"); Validate(input); RequestId(input.RequestId);
         var doc = await ReadDocumentAsync(code, actor, true, token); var hash = Hash(new { code = doc.Code, action, input });
         if (await ReplayAsync(doc, actor, input.RequestId, hash, token)) return true;
-        if (!actor.Department && action is not ("approve" or "reject")) await assignment.RequireMaterialAsync(doc, actor.Id, token);
+        if (!actor.Department && action is not ("approve" or "reject" or "receive")) await assignment.RequireMaterialAsync(doc, actor.Id, token);
         Version(doc.Version, input.Version); var before = ProcurementRequests.ProcurementJson.Write(new { doc.Status, doc.Version });
         if (action is "approve" or "reject")
         {
@@ -178,17 +179,19 @@ public sealed partial class MaterialService
             await ValidateSourceAsync(doc, actor, token);
             await PostAsync(doc, actor, token);
             doc.PostedByAccountId = actor.Id; doc.PostedAt = clock.GetUtcNow();
-            doc.Status = await RequiresCombinedDeliveryAsync(doc, token)
+            doc.Status = doc.Kind == MaterialDocumentKind.Issue && doc.ProcurementRequestId is not null
                 ? MaterialDocumentStatus.AwaitingReceipt : MaterialDocumentStatus.Completed;
         }
         else if (action == "receive")
         {
-            if (doc.Kind != MaterialDocumentKind.Issue || doc.Status != MaterialDocumentStatus.AwaitingReceipt) throw MaterialErrors.Invalid("The issue is not awaiting receipt.");
+            if (doc.Kind != MaterialDocumentKind.Issue || doc.ProcurementRequestId is null || doc.Status != MaterialDocumentStatus.AwaitingReceipt) throw MaterialErrors.Invalid("The issue is not awaiting receipt.");
             if (actor.Department) { if (doc.TargetDepartmentId != actor.DepartmentId) throw MaterialErrors.Forbidden(); }
             else
             {
                 RequireRecorder(actor);
                 if (doc.TargetDepartmentId != doc.DepartmentId) throw MaterialErrors.Forbidden("The receiving department must confirm delivery.");
+                if ((await DetailAsync(doc, actor, token)).CombinedInternalUse)
+                    await assignment.RequireMaterialAsync(doc, actor.Id, token);
             }
             // Mixed equipment/material delivery must be coordinated before acknowledging either branch.
             await CompleteCombinedDeliveryAsync(doc, input, actor, token);

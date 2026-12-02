@@ -6,6 +6,13 @@ namespace CSVC.UseCases.ProcurementRequests;
 
 public sealed partial class ProcurementRequestService
 {
+    public async Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct)
+    {
+        var actor = await ReadActorAsync(ct);
+        return await requests.TaskAssigneesAsync(ct, actor.Role == RoleCodes.DepartmentStaff ? actor.DepartmentCode : null,
+            actor.Role == RoleCodes.EquipmentStaff ? actor.Id : null);
+    }
+
     public Task SplitAsync(string code, SplitSourceRequest input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
         {
@@ -66,10 +73,14 @@ public sealed partial class ProcurementRequestService
     private async Task<IReadOnlyList<ProcurementSummary>> TaskSummariesAsync(ProcurementRequest request, Reader actor, CancellationToken ct)
     {
         var result = new List<ProcurementSummary>();
-        foreach (var task in request.Tasks.Where(t => actor.Role != RoleCodes.EquipmentStaff || t.AssigneeAccountId == actor.Id).OrderBy(t => t.Title))
+        foreach (var task in request.Tasks.OrderBy(t => t.Title).ThenBy(t => t.DisplayCode))
         {
             var owner = await AssignmentAsync(task, ct);
-            result.Add(Summary(task) with { AssigneeAccountCode = owner?.AccountCode, AssigneeName = owner?.FullName });
+            result.Add(Summary(task) with
+            {
+                AssigneeAccountCode = owner?.AccountCode, AssigneeName = owner?.FullName,
+                CanViewDetail = actor.Role != RoleCodes.EquipmentStaff || task.AssigneeAccountId == actor.Id
+            });
         }
         return result;
     }
@@ -78,7 +89,7 @@ public sealed partial class ProcurementRequestService
     {
         if (request.Tasks.Count == 0) return request.Status;
         if (request.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled)) return ProcurementRequestStatus.Cancelled;
-        if (request.Tasks.All(t => t.Status is ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled)) return ProcurementRequestStatus.Completed;
+        if (request.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed)) return ProcurementRequestStatus.Completed;
         return request.Tasks.Any(t => t.AssigneeAccountId is not null || t.Status != ProcurementRequestStatus.Received)
             ? ProcurementRequestStatus.InProgress : ProcurementRequestStatus.Received;
     }

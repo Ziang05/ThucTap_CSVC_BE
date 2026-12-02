@@ -131,13 +131,19 @@ public sealed partial class ProcurementRequestService
             if (request.RequiresReview || request.MappingIssue is not null) throw Conflict("SOURCE_REQUEST_NOT_READY", "Resolve source changes first.");
             if (request.AcceptanceDecision is not null) throw Conflict("RESULT_ALREADY_REVIEWED", "Record corrected service evidence before another acceptance decision.");
             if (!input.Accepted && string.IsNullOrWhiteSpace(input.Reason)) throw Invalid("A rejection reason is required.");
-            _ = await ValidateCompletionAsync(request, null, token);
+            var result = await ValidateCompletionAsync(request, null, token);
             request.AcceptanceDecision = input.Accepted ? "Accepted" : "Rejected";
             request.AcceptanceReason = string.IsNullOrWhiteSpace(input.Reason) ? null : TextNormalization.Name(input.Reason);
             request.AcceptanceScopeHash = await CompletionHashAsync(request, token);
             request.AcceptedByAccountId = actor.Id; request.AcceptedAt = clock.GetUtcNow(); request.Version++;
             await CommandEventAsync(request, input.RequestId, actor.Id, hash, "RESULT_ACCEPTANCE_RECORDED", request.AcceptanceDecision,
                 new { request.AcceptanceReason, request.AcceptanceScopeHash }, token);
+            if (input.Accepted)
+            {
+                request.Status = ProcurementRequestStatus.Completed; request.Result = result;
+                request.ClosedAt = clock.GetUtcNow(); request.Version++;
+                await AuditAsync(request, actor.Id, "REQUEST_COMPLETED", result, null, token);
+            }
             return true;
         }, ct);
 }

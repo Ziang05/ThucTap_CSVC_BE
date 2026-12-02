@@ -358,6 +358,8 @@ public sealed partial class ServiceOrderService(
         if (order.Items.Any(x => x.ExecutionStatus is null or ServiceItemStatus.InProgress)) return;
         order.Status = ServiceWorkflowStatus.Completed; order.CompletedAt = clock.GetUtcNow();
         await AuditAsync(order, requestId, actor, "ORDER_COMPLETED", ServiceWorkflowStatus.InProgress, null, cause, ct);
+        if (order.SourceRequestId is not null)
+            await procurement.RefreshPurchaseForDocumentAsync(RequestDocumentKind.Repair, order.DisplayCode, actor, ct);
     }
 
     private Task AuditAsync(ServiceOrder order, Guid requestId, Guid actor, string action, object? before,

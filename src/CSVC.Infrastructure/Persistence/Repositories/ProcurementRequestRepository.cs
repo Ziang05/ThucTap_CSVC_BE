@@ -35,17 +35,24 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         if (query.RequestType is { } type) source = source.Where(x => x.RequestType == type);
         if (query.Status is { } status) source = source.Where(x =>
             (x.Tasks.Any() ? x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
-                : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed || t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Completed
+                : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed) ? ProcurementRequestStatus.Completed
                 : x.Tasks.Any(t => t.AssigneeAccountId != null || t.Status != ProcurementRequestStatus.Received) ? ProcurementRequestStatus.InProgress
                 : ProcurementRequestStatus.Received : x.Status) == status);
         if (query.RequiresReview is { } review) source = source.Where(x => x.RequiresReview == review);
+        if (query.Assigned) source = source.Where(x => x.AssigneeAccountId != null || x.Tasks.Any(t => t.AssigneeAccountId != null));
         if (query.Unassigned) source = source.Where(x => x.Tasks.Any() ? x.Tasks.Any(t => t.AssigneeAccountId == null && t.Status != ProcurementRequestStatus.Cancelled && t.Status != ProcurementRequestStatus.Completed) : x.AssigneeAccountId == null);
+        if (!string.IsNullOrWhiteSpace(query.AssigneeAccountCode))
+        {
+            var accountCode = query.AssigneeAccountCode.Trim().ToUpperInvariant();
+            source = source.Where(x => db.Accounts.Any(a => a.AccountCode == accountCode
+                && (a.Id == x.AssigneeAccountId || x.Tasks.Any(t => t.AssigneeAccountId == a.Id))));
+        }
         if (assigneeId is not null) source = source.Where(x => x.AssigneeAccountId == assigneeId || x.Tasks.Any(t => t.AssigneeAccountId == assigneeId));
         var count = await source.CountAsync(ct);
         var items = await source.OrderByDescending(x => x.ReceivedAt).ThenBy(x => x.DisplayCode).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
             .Select(x => new ProcurementSummary(x.DisplayCode, x.Source, x.ExternalCode, x.RequestType, x.Title, x.RequestingDepartmentCode,
                 x.Tasks.Any() ? x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
-                    : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed || t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Completed
+                    : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed) ? ProcurementRequestStatus.Completed
                     : x.Tasks.Any(t => t.AssigneeAccountId != null || t.Status != ProcurementRequestStatus.Received) ? ProcurementRequestStatus.InProgress
                     : ProcurementRequestStatus.Received : x.Status, x.RequiresReview, x.SourceVersion, x.Version, x.ReceivedAt)
             { ParentRequestCode = x.ParentRequest == null ? null : x.ParentRequest.DisplayCode,
@@ -56,6 +63,18 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
               AssigneeName = (from a in db.Accounts join p in db.UserProfiles on a.UserProfileId equals p.Id where a.Id == x.AssigneeAccountId select p.FullName).FirstOrDefault() }).ToListAsync(ct);
         return new(items, count, query.Page, query.PageSize);
     }
+    public async Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null)
+    {
+        var tasks = db.Set<ProcurementRequest>().AsNoTracking().Where(t => t.ParentRequestId != null && t.AssigneeAccountId != null);
+        if (departmentCode is not null) tasks = tasks.Where(t => t.RequestingDepartmentCode == departmentCode);
+        if (assigneeId is not null) tasks = tasks.Where(t => t.AssigneeAccountId == assigneeId);
+        return await (from account in db.Accounts.AsNoTracking()
+                      join profile in db.UserProfiles.AsNoTracking() on account.UserProfileId equals profile.Id
+                      where tasks.Any(t => t.AssigneeAccountId == account.Id)
+                      orderby profile.FullName, account.AccountCode
+                      select new RequestAssigneeDto(account.AccountCode, profile.FullName)).ToArrayAsync(ct);
+    }
+
     public async Task<PagedResult<ProcurementEventDto>> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct)
     {
         var source = db.Set<ProcurementRequestEvent>().AsNoTracking().Where(x => x.RequestId == id);

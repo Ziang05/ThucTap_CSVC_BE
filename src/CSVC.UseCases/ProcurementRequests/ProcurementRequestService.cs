@@ -147,7 +147,7 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
     public async Task<PagedResult<ProcurementSummary>> ListAsync(ProcurementQuery query, CancellationToken ct)
     {
         var actor = await ReadActorAsync(ct); Validate(query);
-        if (query.AssignedToMe && query.Unassigned) throw Invalid("Choose one responsibility filter.");
+        if ((query.AssignedToMe || query.Assigned) && query.Unassigned) throw Invalid("Choose one responsibility filter.");
         return await requests.ListAsync(query, ct, actor.Role == RoleCodes.DepartmentStaff ? actor.DepartmentCode : null,
             actor.Role == RoleCodes.EquipmentStaff || query.AssignedToMe ? actor.Id : null);
     }
@@ -173,6 +173,8 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
                 && request.Status == ProcurementRequestStatus.Received
                 && !request.RequiresReview && request.MappingIssue is null && !documents.Any(d => d.Executed || d.Open),
             Tasks = await TaskSummariesAsync(request, actor, ct),
+            PurchaseTracking = request.RequestType == ProcurementRequestType.Purchase
+                && await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct),
             Assignment = await AssignmentAsync(request, ct),
             CanAssign = request.Tasks.Count == 0 && actor.Role == RoleCodes.EquipmentManager && request.Status is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled),
             CanExecute = request.Tasks.Count == 0 && actor.Role == RoleCodes.EquipmentStaff && request.AssigneeAccountId == actor.Id && request.Status is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled),
@@ -198,18 +200,12 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
         return await requests.HistoryAsync(request.Id, page, pageSize, ct);
     }
     public Task TransitionAsync(string code, ProcurementTransition input, CancellationToken ct)
-        => transaction.ExecuteAsync(async token =>
+        => transaction.ExecuteAsync<bool>(async token =>
         {
             var actor = await ActorAsync(true, token); Validate(input);
             var request = await EditableAsync(code, input.Version, token);
             await assignment.RequireAsync(code, actor, token);
-            if (request.RequiresReview) throw Conflict("SOURCE_REQUEST_NOT_READY", "Resolve mapping or source changes first.");
-            if (request.RequestType == ProcurementRequestType.Purchase && request.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment))
-                throw Conflict("PURCHASE_STATUS_AUTOMATIC", "Purchase progress follows receipts, allocation and physical delivery confirmation.");
-            if (input.Status is not (ProcurementRequestStatus.InProgress or ProcurementRequestStatus.WaitingForGoods or ProcurementRequestStatus.WaitingForExternal or ProcurementRequestStatus.AwaitingHandover)) throw Invalid("Use the completion or source cancellation operation to close a request.");
-            request.Status = input.Status; request.Version++;
-            await AuditAsync(request, actor, "STATUS_CHANGED", input.Status.ToString(), input.Reason, token);
-            return true;
+            throw Conflict("REQUEST_STATUS_AUTOMATIC", "Request progress follows business documents and result acceptance; manual status updates are not allowed.");
         }, ct);
     public Task ReviewAsync(string code, ProcurementTransition input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
@@ -233,39 +229,12 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
         => transaction.ExecuteAsync(async token =>
         {
             var actor = await ActorAsync(true, token); Validate(input);
-            var completed = await requests.GetAsync(code, false, token) ?? throw Missing();
-            if (completed.Status == ProcurementRequestStatus.Completed && completed.RequestType == ProcurementRequestType.Purchase
-                && completed.Result == "Success" && completed.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment)
-                && !completed.Lines.Any(line => line.Kind == ProcurementLineKind.Service) && string.IsNullOrWhiteSpace(input.FailureReason))
-            {
-                await assignment.RequireIdAsync(completed.Id, actor, token, allowClosed: true);
-                if (completed.Version != input.Version) throw Conflict("VERSION_CONFLICT", "Reload the request before saving.");
-                return true;
-            }
-            var request = await EditableAsync(code, input.Version, token);
-            var closingActor = await ReadActorAsync(token);
-            if (!(closingActor.Role == RoleCodes.EquipmentManager && request.AcceptanceDecision == "Rejected" && !string.IsNullOrWhiteSpace(input.FailureReason)))
-                await assignment.RequireAsync(code, actor, token);
-            if (request.RequiresReview) throw Conflict("SOURCE_REQUEST_NOT_READY", "Resolve mapping or source changes first.");
-            var result = await ValidateCompletionAsync(request, input.FailureReason, token);
-            var documents = await workflow.DocumentsAsync(request, token);
-            if (NeedsAcceptance(request) && (string.IsNullOrWhiteSpace(input.FailureReason) || documents.Any(d => d.Executed)))
-            {
-                var hash = await CompletionHashAsync(request, token);
-                if (request.AcceptanceScopeHash != hash || request.AcceptanceDecision is null)
-                    throw Conflict("RESULT_ACCEPTANCE_REQUIRED", "The requesting department must confirm the complete result first.");
-                if (request.AcceptanceDecision != "Accepted")
-                {
-                    var account = (await uow.Accounts.GetByIdAsync(actor, token))!;
-                    if (string.IsNullOrWhiteSpace(input.FailureReason) || (await uow.Roles.GetByIdAsync(account.RoleId, token))?.Code != RoleCodes.EquipmentManager)
-                        throw Conflict("RESULT_REJECTED", "Only the manager may close a rejected result as Failed with a reason, or record corrected service evidence.");
-                }
-            }
-            // All lines close together; partial completion is never stored.
-            request.Status = ProcurementRequestStatus.Completed; request.Result = result; request.ResultReason = input.FailureReason;
-            request.ClosedAt = clock.GetUtcNow(); request.Version++;
-            await AuditAsync(request, actor, "REQUEST_COMPLETED", result, input.FailureReason, token);
-            return true;
+            var request = await requests.GetAsync(code, false, token) ?? throw Missing();
+            await assignment.RequireIdAsync(request.Id, actor, token, allowClosed: true);
+            if (request.Version != input.Version) throw Conflict("VERSION_CONFLICT", "Reload the request before saving.");
+            // Compatibility for clients retrying completion after the workflow already finished.
+            if (request.Status == ProcurementRequestStatus.Completed && string.IsNullOrWhiteSpace(input.FailureReason)) return true;
+            throw Conflict("REQUEST_STATUS_AUTOMATIC", "The request completes automatically from its business documents and accepted results.");
         }, ct);
 
     private async Task<ProcurementRequest> EditableAsync(string code, int version, CancellationToken ct)

@@ -13,7 +13,7 @@ public sealed partial class ProcurementRequestService
         if (actor.Role == RoleCodes.DepartmentStaff) throw ForbiddenSource();
         var request = await requests.GetAsync(code, false, ct) ?? throw Missing();
         RequireVisible(request, actor);
-        RequireEquipmentPurchase(request);
+        RequireStockPurchase(request);
         return await StockAsync(request, ct);
     }
 
@@ -24,10 +24,19 @@ public sealed partial class ProcurementRequestService
             throw Invalid("Select a purchasing request with equipment lines.");
     }
 
+    private static void RequireStockPurchase(ProcurementRequest request)
+    {
+        RequireExecutionScope(request);
+        if (request.RequestType != ProcurementRequestType.Purchase
+            || !request.Lines.Any(l => l.Kind is ProcurementLineKind.Equipment or ProcurementLineKind.Material))
+            throw Invalid("Select a purchase request with equipment or materials.");
+    }
+
     private async Task<ProcurementStock> StockAsync(ProcurementRequest request, CancellationToken ct)
     {
         var departmentId = await equipment.RequireConfiguredAsync(ct);
-        var remaining = new Dictionary<string, int>(await uow.Devices.AvailableStockByCategoryAsync(departmentId, ct), StringComparer.OrdinalIgnoreCase);
+        var stock = await uow.Devices.AvailableStockByCategoryAsync(departmentId, ct);
+        var remaining = new Dictionary<string, int>(stock, StringComparer.OrdinalIgnoreCase);
         var result = new List<ProcurementStockLine>();
         // Allocate specific categories before unrestricted lines; the same device cannot satisfy two source lines.
         foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment)
@@ -47,9 +56,14 @@ public sealed partial class ProcurementRequestService
                     if (needed == 0) break;
                 }
             }
-            result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, required, used, required - used));
+            result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, required, used, required - used)
+                { StockQuantity = line.CategoryCode is { } categoryCode ? stock.GetValueOrDefault(categoryCode) : stock.Values.Sum() });
         }
-        return new(result.All(line => line.MissingQuantity == 0), result.OrderBy(line => line.SourceLineCode, StringComparer.Ordinal).ToArray());
+        var materialLines = request.Lines.Any(l => l.Kind == ProcurementLineKind.Material)
+            ? await materialWorkflow.RequestStockAsync(request, departmentId, ct) : [];
+        // Existing equipment allocation forms use CanAllocate for the equipment branch.
+        var rows = result.Count == 0 ? materialLines : result.OrderBy(line => line.SourceLineCode, StringComparer.Ordinal).ToArray();
+        return new(rows.All(line => line.MissingQuantity == 0), rows) { MaterialLines = materialLines };
     }
 
     public Task TrackPurchaseAsync(string code, TrackPurchaseRequest input, CancellationToken ct)
@@ -62,17 +76,25 @@ public sealed partial class ProcurementRequestService
             if (await ReplayCommandAsync(request, input.RequestId, actor.Id, hash, token)) return true;
             await EditableAsync(code, input.Version, token);
             await assignment.RequireAsync(code, actor.Id, token);
-            RequireEquipmentPurchase(request);
+            RequireStockPurchase(request);
             if (request.RequiresReview || request.MappingIssue is not null)
                 throw Conflict("SOURCE_REQUEST_NOT_READY", "Resolve source references or changes before tracking purchases.");
-            if (request.Status == ProcurementRequestStatus.TrackingPurchase)
+            if (request.Status == ProcurementRequestStatus.TrackingPurchase
+                || await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", token))
                 throw Conflict("PURCHASE_ALREADY_TRACKED", "This request is already being tracked.");
-            if ((await workflow.DocumentsAsync(request, token)).Any(document => document.Open || document.Executed))
+            var mixed = request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment) && request.Lines.Any(l => l.Kind == ProcurementLineKind.Material);
+            var documents = (await workflow.DocumentsAsync(request, token)).Where(document => document.Open || document.Executed).ToArray();
+            if (!mixed && documents.Length != 0)
                 throw Conflict("SOURCE_DOCUMENTS_EXIST", "Handle the existing documents before choosing purchase tracking.");
             var stock = await StockAsync(request, token);
-            if (stock.CanAllocate)
-                throw Conflict("SOURCE_STOCK_SUFFICIENT", "The warehouse can fulfill the entire request. Allocate the available equipment.");
-            request.Status = ProcurementRequestStatus.TrackingPurchase; request.Version++;
+            var equipmentShort = request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment) && !stock.CanAllocate
+                && !documents.Any(d => d.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse);
+            var materialShort = stock.MaterialLines.Any(line => line.MissingQuantity > 0)
+                && !documents.Any(d => d.Kind == RequestDocumentKind.MaterialIssue);
+            if (!equipmentShort && !materialShort)
+                throw Conflict("SOURCE_STOCK_SUFFICIENT", "The warehouse can fulfill the entire request. Allocate the available stock.");
+            if (request.Status != ProcurementRequestStatus.AwaitingReceipt) request.Status = ProcurementRequestStatus.TrackingPurchase;
+            request.Version++;
             await CommandEventAsync(request, input.RequestId, actor.Id, hash, "PURCHASE_TRACKING_STARTED", "TrackingPurchase", stock, token);
             return true;
         }, ct);
