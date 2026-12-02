@@ -9,6 +9,10 @@ public interface IServiceOrderService
     Task<ServiceOrderDto> GetAsync(string code, CancellationToken ct);
     Task<ServiceOrderDto> CreateAsync(CreateServiceOrderRequest request, CancellationToken ct);
     Task<ServiceOrderDto> StartSourceExecutionAsync(CreateServiceOrderRequest request, Guid sourceRequestId, CancellationToken ct);
+    Task<ServiceOrderDto> EditDraftAsync(string code, EditServiceOrderDraftRequest request, CancellationToken ct);
+    Task SubmitDraftAsync(string code, ServiceTransitionRequest request, CancellationToken ct);
+    Task WithdrawForRevisionAsync(string code, ServiceTransitionRequest request, CancellationToken ct);
+    Task ReturnForRevisionAsync(string code, ReturnServiceOrderRequest request, CancellationToken ct);
     Task ApproveAsync(string code, ServiceTransitionRequest request, CancellationToken ct);
     Task CancelAsync(string code, CancelServiceOrderRequest request, CancellationToken ct);
     Task RecordResultsAsync(string code, RecordServiceResultsRequest request, CancellationToken ct);

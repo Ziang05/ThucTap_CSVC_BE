@@ -7,9 +7,11 @@ namespace CSVC.UseCases.Abstractions.Persistence;
 public interface IServiceOrderRepository : IRepository<ServiceOrder>
 {
     Task<ServiceOrder?> GetAggregateAsync(string code, bool tracked, CancellationToken ct);
+    Task<HashSet<Guid>> FindHeldDeviceIdsAsync(Guid orderId, CancellationToken ct);
+    void RemoveDraftItems(ServiceOrder order);
     Task<ServiceOrder?> GetByCreateRequestAsync(Guid requestId, CancellationToken ct);
     Task<ServiceOrder?> GetByExportCodeAsync(string code, bool tracked, CancellationToken ct);
-    Task<PagedResult<ServiceOrder>> ListAsync(ServiceOrderListQuery query, CancellationToken ct);
+    Task<PagedResult<ServiceOrder>> ListAsync(ServiceOrderListQuery query, Guid viewerId, CancellationToken ct);
     Task<PagedResult<ExportSlip>> ListExportsAsync(ExportSlipListQuery query, CancellationToken ct);
     Task<PagedResult<ServiceHistoryDto>> HistoryAsync(Guid orderId, ServiceHistoryQuery query, CancellationToken ct);
     Task<PagedResult<ServiceHistoryDto>> ExportHistoryAsync(Guid slipId, ServiceHistoryQuery query, CancellationToken ct);

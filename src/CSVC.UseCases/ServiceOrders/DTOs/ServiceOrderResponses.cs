@@ -18,6 +18,7 @@ public sealed record ServiceOrderItemDto(int ItemNo, string DeviceCode, string D
     ExecutionMethod ExecutionMethod, ServiceItemStatus? ExecutionStatus, string? WorkDescription,
     string? ResultDescription, string? ResultRecordedByAccountCode, DateTimeOffset? ResultRecordedAt, string? Notes, int Version)
 {
+    public bool? HeldByAnotherOrder { get; init; }
     public string? DamageReportCode { get; init; }
     public Guid? DamageSessionId { get; init; }
     public Guid? MaintenancePeriodId { get; init; }

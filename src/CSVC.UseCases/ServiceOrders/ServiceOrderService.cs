@@ -31,10 +31,10 @@ public sealed partial class ServiceOrderService(
 {
     public async Task<PagedResult<ServiceOrderDto>> ListAsync(ServiceOrderListQuery query, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct);
+        var actor = await RequireActorAsync(null, ct);
         Validate(query);
         if (query.CreatedFrom > query.CreatedTo) throw Validation("The creation date range is invalid.");
-        var page = await orders.ListAsync(query, ct);
+        var page = await orders.ListAsync(query, actor, ct);
         var codes = await AccountCodesAsync(page.Items, ct);
         return new(page.Items.Select(x => ToDto(x, codes)).ToArray(), page.TotalCount, page.Page, page.PageSize);
     }
@@ -43,7 +43,10 @@ public sealed partial class ServiceOrderService(
     {
         await RequireActorAsync(null, ct);
         var order = await LoadAsync(code, false, ct);
-        return ToDto(order, await AccountCodesAsync([order], ct));
+        var heldDeviceIds = order.Status is ServiceWorkflowStatus.Created or ServiceWorkflowStatus.PendingApproval
+            ? await orders.FindHeldDeviceIdsAsync(order.Id, ct)
+            : null;
+        return ToDto(order, await AccountCodesAsync([order], ct), heldDeviceIds);
     }
 
     public Task<ServiceOrderDto> CreateAsync(CreateServiceOrderRequest request, CancellationToken ct)
@@ -61,11 +64,13 @@ public sealed partial class ServiceOrderService(
             var existing = await orders.GetByCreateRequestAsync(request.RequestId, token);
             if (existing is not null)
             {
-                if (existing.CreatedByAccountId != actor || existing.CreateRequestHash != hash) throw IdempotencyConflict();
+                if (existing.CreatedByAccountId != actor || existing.CreateRequestHash != hash || existing.SourceRequestId != sourceRequestId) throw IdempotencyConflict();
                 return ToDto(existing, await AccountCodesAsync([existing], token));
             }
             if (request.OrderType == ServiceOrderType.Repair && sourceRequestId is null && Clean(request.SourceRequestCode) is not null)
                 throw Conflict("REPAIR_SOURCE_REQUIRED", "Start repairs with a PMMS source through its assigned request.");
+            if (sourceRequestId is null && request.Items.Any(item => Clean(item.SourceLineCode) is not null))
+                throw Validation("Source line codes require a source request.");
             var now = clock.GetUtcNow();
             var codeKind = request.OrderType == ServiceOrderType.Maintenance ? BusinessCodeKind.MaintenanceOrder : BusinessCodeKind.RepairOrder;
             var order = new ServiceOrder
@@ -73,58 +78,29 @@ public sealed partial class ServiceOrderService(
                 DisplayCode = await codeGenerator.NextAsync(codeKind, token),
                 OrderType = request.OrderType, CreateRequestId = request.RequestId, CreateRequestHash = hash,
                 CreatedByAccountId = actor, CreatedAt = now, Notes = Clean(request.Notes), SpecializedHandlingReason = Clean(request.SpecializedHandlingReason),
+                Status = sourceRequestId is null ? ServiceWorkflowStatus.Created : ServiceWorkflowStatus.PendingApproval,
+                IsPrivate = sourceRequestId is null,
                 SourceRequestId = sourceRequestId, SourceRequestCode = sourceRequestId is null ? null : request.SourceRequestCode,
                 ExecutionStartedByAccountId = sourceRequestId is null ? null : actor, ExecutionStartedAt = sourceRequestId is null ? null : now
             };
-            var deviceCodes = request.Items.Select(x => Code(x.DeviceCode)).ToArray();
-            var devices = await unitOfWork.Devices.FindAsync(x => deviceCodes.Contains(x.DeviceCode), token);
-            if (devices.Count != deviceCodes.Length) throw Missing("DEVICE_NOT_FOUND");
-            await transaction.LockDevicesAsync(devices.Select(x => x.Id), token);
-            foreach (var (input, index) in request.Items.Select((x, i) => (x, i)))
-            {
-                var device = devices.Single(x => x.DeviceCode == Code(input.DeviceCode));
-                await ValidateDeviceAsync(device, order.OrderType, token);
-                var item = new ServiceOrderItem
-                {
-                    ServiceOrderId = order.Id, ItemNo = index + 1, DeviceId = device.Id,
-                    ExecutionMethod = input.ExecutionMethod, WorkDescription = Clean(input.WorkDescription), Notes = Clean(input.Notes),
-                    DeviceCodeSnapshot = device.DeviceCode, DeviceNameSnapshot = device.Name, SerialSnapshot = device.SerialNumber
-                };
-                if (order.OrderType == ServiceOrderType.Maintenance)
-                {
-                    item.MaintenancePeriod = await maintenance.ResolveOrderPeriodLockedAsync(device, input.MaintenancePeriodId, token);
-                    item.MaintenancePeriodId = item.MaintenancePeriod?.Id;
-                }
-                if (Clean(input.DamageReportCode) is { } reportCode)
-                {
-                    if (order.OrderType != ServiceOrderType.Repair) throw Validation("Only Repair items may reference a damage report.");
-                    var report = await damageReports.FirstOrDefaultTrackedAsync(r => r.ReportCode == Code(reportCode) && r.DeviceId == device.Id, token)
-                        ?? throw Validation("Damage report must exist and concern this device.");
-                    item.RepairDetail = new() { ServiceOrderItemId = item.Id, DamageReportId = report.Id, DamageReport = report };
-                }
-                else if (order.OrderType == ServiceOrderType.Repair) item.RepairDetail = new() { ServiceOrderItemId = item.Id };
-                if (order.OrderType == ServiceOrderType.Repair)
-                    item.DamageSessionId = await ResolveDamageSessionLockedAsync(device.Id, item.RepairDetail?.DamageReportId,
-                        input, linkOpenByDefault: sourceRequestId is null, token);
-                order.Items.Add(item);
-            }
+            var devices = await PopulateItemsAsync(order, request.Items, sourceRequestId is null, token);
             await orders.AddAsync(order, token);
             if (request.SourceRequestCode is not null && order.OrderType != ServiceOrderType.Repair) throw Validation("Use a Repair order for the source repair or upgrade request.");
-            var sourceBindings = new List<RequestDeviceBinding>();
-            foreach (var input in request.Items)
-            {
-                var device = devices.Single(d => d.DeviceCode == Code(input.DeviceCode));
-                sourceBindings.Add(new(input.SourceLineCode ?? "", device.DeviceCode,
-                    (await unitOfWork.DeviceCategories.GetByIdAsync(device.CategoryId, token))!.DisplayCode,
-                    input.ExecutionMethod.ToString(), Clean(input.DamageReportCode) is null ? null : Code(input.DamageReportCode))
-                    { SpecializedHandlingReason = order.SpecializedHandlingReason });
-            }
-            await procurement.AttachAsync(request.SourceRequestCode, RequestDocumentKind.Repair, order.DisplayCode, Guid.Empty,
-                sourceBindings, actor, token);
             await AuditAsync(order, request.RequestId, actor, "SERVICE_CREATED", null, null, null, token);
             if (sourceRequestId is not null)
             {
                 if (request.OrderType != ServiceOrderType.Repair) throw Validation("Source handling applies to Repair requests.");
+                var sourceBindings = new List<RequestDeviceBinding>();
+                foreach (var input in request.Items)
+                {
+                    var device = devices.Single(d => d.DeviceCode == Code(input.DeviceCode));
+                    sourceBindings.Add(new(input.SourceLineCode ?? "", device.DeviceCode,
+                        (await unitOfWork.DeviceCategories.GetByIdAsync(device.CategoryId, token))!.DisplayCode,
+                        input.ExecutionMethod.ToString(), Clean(input.DamageReportCode) is null ? null : Code(input.DamageReportCode))
+                        { SpecializedHandlingReason = order.SpecializedHandlingReason });
+                }
+                await procurement.AttachAsync(request.SourceRequestCode, RequestDocumentKind.Repair, order.DisplayCode, Guid.Empty,
+                    sourceBindings, actor, token);
                 foreach (var item in order.Items)
                 {
                     if (await guards.ExistsAsync(g => g.DeviceId == item.DeviceId, token)) throw Busy();
@@ -138,6 +114,44 @@ public sealed partial class ServiceOrderService(
             }
             return ToDto(order, await AccountCodesAsync([order], token));
         }, ct);
+
+    private async Task<IReadOnlyList<Device>> PopulateItemsAsync(ServiceOrder order, IReadOnlyList<ServiceItemRequest> inputs,
+        bool linkOpenByDefault, CancellationToken ct)
+    {
+        var deviceCodes = inputs.Select(x => Code(x.DeviceCode)).ToArray();
+        var devices = await unitOfWork.Devices.FindAsync(x => deviceCodes.Contains(x.DeviceCode), ct);
+        if (devices.Count != deviceCodes.Length) throw Missing("DEVICE_NOT_FOUND");
+        await transaction.LockDevicesAsync(devices.Select(x => x.Id), ct);
+        foreach (var (input, index) in inputs.Select((x, i) => (x, i)))
+        {
+            var device = devices.Single(x => x.DeviceCode == Code(input.DeviceCode));
+            await ValidateDeviceAsync(device, order.OrderType, ct);
+            var item = new ServiceOrderItem
+            {
+                ServiceOrderId = order.Id, ItemNo = index + 1, DeviceId = device.Id,
+                ExecutionMethod = input.ExecutionMethod, WorkDescription = Clean(input.WorkDescription), Notes = Clean(input.Notes),
+                DeviceCodeSnapshot = device.DeviceCode, DeviceNameSnapshot = device.Name, SerialSnapshot = device.SerialNumber
+            };
+            if (order.OrderType == ServiceOrderType.Maintenance)
+            {
+                item.MaintenancePeriod = await maintenance.ResolveOrderPeriodLockedAsync(device, input.MaintenancePeriodId, ct);
+                item.MaintenancePeriodId = item.MaintenancePeriod?.Id;
+            }
+            if (Clean(input.DamageReportCode) is { } reportCode)
+            {
+                if (order.OrderType != ServiceOrderType.Repair) throw Validation("Only Repair items may reference a damage report.");
+                var report = await damageReports.FirstOrDefaultTrackedAsync(r => r.ReportCode == Code(reportCode) && r.DeviceId == device.Id, ct)
+                    ?? throw Validation("Damage report must exist and concern this device.");
+                item.RepairDetail = new() { ServiceOrderItemId = item.Id, DamageReportId = report.Id, DamageReport = report };
+            }
+            else if (order.OrderType == ServiceOrderType.Repair) item.RepairDetail = new() { ServiceOrderItemId = item.Id };
+            if (order.OrderType == ServiceOrderType.Repair)
+                item.DamageSessionId = await ResolveDamageSessionLockedAsync(device.Id, item.RepairDetail?.DamageReportId,
+                    input, linkOpenByDefault, ct);
+            order.Items.Add(item);
+        }
+        return devices;
+    }
 
     public Task ApproveAsync(string code, ServiceTransitionRequest request, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
@@ -193,11 +207,13 @@ public sealed partial class ServiceOrderService(
                 return true;
             }
             RequireVersion(order.Version, request.Version);
-            RequireStatus(order.Status, ServiceWorkflowStatus.PendingApproval);
+            var previousStatus = order.Status;
+            if (previousStatus != ServiceWorkflowStatus.Created)
+                RequireStatus(previousStatus, ServiceWorkflowStatus.PendingApproval);
             await transaction.LockDevicesAsync(order.Items.Where(item => item.MaintenancePeriodId.HasValue).Select(item => item.DeviceId), token);
             order.Status = ServiceWorkflowStatus.Canceled; order.CanceledByAccountId = actor;
             order.CanceledAt = clock.GetUtcNow(); order.CancelRequestId = request.RequestId; order.CancelReason = reason; order.Version++;
-            await AuditAsync(order, request.RequestId, actor, "SERVICE_CANCELED", ServiceWorkflowStatus.PendingApproval, null, null, token);
+            await AuditAsync(order, request.RequestId, actor, "SERVICE_CANCELED", previousStatus, null, null, token);
             return true;
         }, ct);
 
@@ -336,6 +352,7 @@ public sealed partial class ServiceOrderService(
             var actor = await RequireActorAsync(null, token);
             Validate(request); RequireRequest(request.RequestId);
             var order = await LoadAsync(code, true, token);
+            if (order.IsPrivate) throw Conflict("INVALID_WORKFLOW_TRANSITION", "Publish the draft before reconciling holds.");
             var prior = await history.FindAsync(h => h.ServiceOrderId == order.Id && h.RequestId == request.RequestId && h.ActionCode == "HOLDS_RECONCILED", token);
             if (prior.Count != 0)
             {
@@ -361,14 +378,16 @@ public sealed partial class ServiceOrderService(
     }
 
     private Task AuditAsync(ServiceOrder order, Guid requestId, Guid actor, string action, object? before,
-        ServiceOrderItem? item, ExportSlip? cause, CancellationToken ct)
+        ServiceOrderItem? item, ExportSlip? cause, CancellationToken ct, string? revisionReason = null)
         => history.AddAsync(new ServiceOrderHistory
         {
             RequestId = requestId, ServiceOrderId = order.Id, ServiceOrderItemId = item?.Id, RelatedExportSlipId = cause?.Id,
             TargetKey = item is null ? "ORDER" : "ITEM:" + item.Id, ActorAccountId = actor,
             ActionCode = action, Outcome = AuditOutcome.Success, OccurredAt = clock.GetUtcNow(),
             BeforeData = before is null ? null : JsonSerializer.Serialize(before),
-            AfterData = JsonSerializer.Serialize(new { orderCode = order.DisplayCode, itemNo = item?.ItemNo,
+            AfterData = revisionReason is not null
+                ? JsonSerializer.Serialize(new { orderCode = order.DisplayCode, status = order.Status.ToString(), revisionReason })
+                : JsonSerializer.Serialize(new { orderCode = order.DisplayCode, itemNo = item?.ItemNo,
                 status = item is null ? order.Status.ToString() : item.ExecutionStatus?.ToString(),
                 deviceCode = item?.DeviceCodeSnapshot, resultDescription = item?.ResultDescription, maintenancePeriodId = item?.MaintenancePeriodId, performedOn = item?.PerformedOn,
                 maintenancePeriodStatus = item?.MaintenancePeriod?.Status.ToString(), relatedExportSlipCode = cause?.DisplayCode, cancelReason = order.CancelReason })
@@ -377,6 +396,7 @@ public sealed partial class ServiceOrderService(
     private async Task<ServiceOrder> LoadAsync(string code, bool tracked, CancellationToken ct, bool review = false)
     {
         var order = await orders.GetAggregateAsync(Code(code), tracked, ct) ?? throw Missing("SERVICE_ORDER_NOT_FOUND");
+        if (order.IsPrivate && order.CreatedByAccountId != current.AccountId) throw Missing("SERVICE_ORDER_NOT_FOUND");
         if (tracked && !review) await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, current.AccountId!.Value, ct, allowClosed: true);
         return order;
     }
@@ -397,13 +417,14 @@ public sealed partial class ServiceOrderService(
     private static string? ActorCode(IReadOnlyDictionary<Guid, string> codes, Guid? id)
         => id is { } value && codes.TryGetValue(value, out var code) ? code : null;
 
-    private ServiceOrderDto ToDto(ServiceOrder o, IReadOnlyDictionary<Guid, string> codes)
+    private ServiceOrderDto ToDto(ServiceOrder o, IReadOnlyDictionary<Guid, string> codes, IReadOnlySet<Guid>? heldDeviceIds = null)
         => new(o.DisplayCode, o.OrderType, o.Status, ActorCode(codes, o.CreatedByAccountId)!, o.CreatedAt,
             ActorCode(codes, o.ApprovedByAccountId), o.ApprovedAt, ActorCode(codes, o.CanceledByAccountId), o.CanceledAt,
             o.CancelReason, o.CompletedAt, o.Notes, o.Version, o.Items.Count,
             o.Items.OrderBy(i => i.ItemNo).Select(i => new ServiceOrderItemDto(i.ItemNo, i.DeviceCodeSnapshot, i.DeviceNameSnapshot,
                 i.SerialSnapshot, i.ExecutionMethod, i.ExecutionStatus, i.WorkDescription, i.ResultDescription,
                 ActorCode(codes, i.ResultRecordedByAccountId), i.ResultRecordedAt, i.Notes, i.Version) {
+                    HeldByAnotherOrder = heldDeviceIds?.Contains(i.DeviceId),
                     DamageReportCode = i.RepairDetail?.DamageReport?.ReportCode, DamageSessionId = i.DamageSessionId,
                     MaintenancePeriodId = i.MaintenancePeriodId, MaintenanceDueOn = i.MaintenancePeriod?.DueOn, PerformedOn = i.PerformedOn
                 }).ToArray(),

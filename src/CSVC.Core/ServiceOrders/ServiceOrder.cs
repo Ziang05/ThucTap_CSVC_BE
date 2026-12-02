@@ -4,7 +4,7 @@ using CSVC.Core.Suppliers;
 namespace CSVC.Core.ServiceOrders;
 
 public enum ServiceOrderType { Maintenance, Repair }
-public enum ServiceWorkflowStatus { PendingApproval, InProgress, Completed, Canceled }
+public enum ServiceWorkflowStatus { PendingApproval, InProgress, Completed, Canceled, Created }
 public enum ExecutionMethod { OnSite, External }
 public enum ServiceItemStatus { InProgress, NotExecuted, Completed, Failed }
 public enum ExportResult { Success, Failed }
@@ -17,6 +17,7 @@ public sealed class ServiceOrder
     public Guid CreateRequestId { get; set; }
     public required string CreateRequestHash { get; set; }
     public ServiceWorkflowStatus Status { get; set; }
+    public bool IsPrivate { get; set; }
     public Guid CreatedByAccountId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public Guid? ApprovedByAccountId { get; set; }

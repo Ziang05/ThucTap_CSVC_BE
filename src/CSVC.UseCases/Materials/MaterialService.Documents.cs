@@ -42,6 +42,7 @@ public sealed partial class MaterialService
         if (Clean(input.ServiceOrderCode) is not null)
         {
             service = await services.GetAggregateAsync(Code(input.ServiceOrderCode), false, ct) ?? throw MaterialErrors.Missing("Service order not found.");
+            if (service.IsPrivate) throw MaterialErrors.Missing("Service order not found.");
             if (service.Status != ServiceWorkflowStatus.InProgress) throw MaterialErrors.Invalid("Service order must be in progress.");
         }
         doc.ServiceOrderId = service?.Id;

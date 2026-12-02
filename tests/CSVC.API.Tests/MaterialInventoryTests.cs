@@ -70,7 +70,9 @@ public sealed class MaterialInventoryTests
         else
         {
             order = await Json(await f.Staff.PostAsJsonAsync("/api/v1/service-orders", new { requestId = Guid.NewGuid(), orderType, items = new[] { new { deviceCode = "TB-ROLE-001", executionMethod = "OnSite", workDescription = "Inspect equipment" } } }), HttpStatusCode.Created);
-            await Expect(await f.Manager.PostAsJsonAsync("/api/v1/service-orders/" + order.GetProperty("displayCode").GetString() + "/approve", new { requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32() }));
+            var maintenanceRoute = "/api/v1/service-orders/" + order.GetProperty("displayCode").GetString();
+            await Expect(await f.Staff.PostAsJsonAsync(maintenanceRoute + "/submit-draft", new { requestId = Guid.NewGuid() }));
+            await Expect(await f.Manager.PostAsJsonAsync(maintenanceRoute + "/approve", new { requestId = Guid.NewGuid() }));
         }
         var code = order.GetProperty("displayCode").GetString(); var route = "/api/v1/service-orders/" + code;
         order = await f.Staff.GetFromJsonAsync<JsonElement>(route);
@@ -313,7 +315,9 @@ public sealed class MaterialInventoryTests
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(); var location = await Catalog(f); await Stock(f, location);
         var order = await Json(await f.Staff.PostAsJsonAsync("/api/v1/service-orders", new { requestId = Guid.NewGuid(), orderType = "Maintenance", items = new[] { new { deviceCode = "TB-ROLE-001", executionMethod = "OnSite", workDescription = "General intervention" } } }), HttpStatusCode.Created);
-        var code = order.GetProperty("displayCode").GetString()!; await Expect(await f.Manager.PostAsJsonAsync("/api/v1/service-orders/" + code + "/approve", new { requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32() }));
+        var code = order.GetProperty("displayCode").GetString()!;
+        await Expect(await f.Staff.PostAsJsonAsync("/api/v1/service-orders/" + code + "/submit-draft", new { requestId = Guid.NewGuid() }));
+        await Expect(await f.Manager.PostAsJsonAsync("/api/v1/service-orders/" + code + "/approve", new { requestId = Guid.NewGuid() }));
         order = await f.Staff.GetFromJsonAsync<JsonElement>("/api/v1/service-orders/" + code);
         var doc = await Json(await f.Staff.PostAsJsonAsync(Root + "/documents", new { requestId = Guid.NewGuid(), kind = "Issue", reason = "Service materials", serviceOrderCode = code, lines = new[] { Line(location, 2, device: "TB-ROLE-001") } }));
         await Act(f, Code(doc), "post");

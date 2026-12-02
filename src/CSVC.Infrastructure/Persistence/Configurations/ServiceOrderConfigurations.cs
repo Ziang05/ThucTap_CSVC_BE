@@ -26,7 +26,8 @@ public sealed class ServiceOrderConfiguration : IEntityTypeConfiguration<Service
         b.ToTable("service_orders", t =>
         {
             t.HasCheckConstraint("ck_service_orders_type", "order_type IN ('Maintenance','Repair')");
-            t.HasCheckConstraint("ck_service_orders_status", "status IN ('PendingApproval','InProgress','Completed','Canceled')");
+            t.HasCheckConstraint("ck_service_orders_status", "status IN ('Created','PendingApproval','InProgress','Completed','Canceled')");
+            t.HasCheckConstraint("ck_service_orders_visibility", "CASE WHEN status = 'Canceled' THEN TRUE ELSE is_private = (status = 'Created') END");
             t.HasCheckConstraint("ck_service_orders_cancel", "status <> 'Canceled' OR (canceled_at IS NOT NULL AND canceled_by_account_id IS NOT NULL AND COALESCE(btrim(cancel_reason), '') <> '')");
         });
         b.HasKey(x => x.Id);
@@ -39,6 +40,7 @@ public sealed class ServiceOrderConfiguration : IEntityTypeConfiguration<Service
         ServiceMapping.Account(b, nameof(ServiceOrder.ExecutionStartedByAccountId));
         b.Property(x => x.OrderType).HasConversion<string>().HasMaxLength(16);
         b.Property(x => x.Status).HasConversion<string>().HasMaxLength(24);
+        b.Property(x => x.IsPrivate).HasColumnName("is_private").HasDefaultValue(false);
         b.Property(x => x.Version).IsConcurrencyToken();
         b.HasIndex(x => x.DisplayCode).IsUnique();
         b.HasIndex(x => x.CreateRequestId).IsUnique();

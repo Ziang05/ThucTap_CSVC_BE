@@ -210,6 +210,7 @@ public sealed class EquipmentInitiatedRecoveryTests
         using var response = await f.Staff.PostAsJsonAsync("/api/v1/service-orders", new { requestId = Guid.NewGuid(), orderType = "Maintenance", items = new[] { new { deviceCode = "TB-ROLE-001", executionMethod = "OnSite", workDescription = "Maintain" } } });
         Assert.True(response.StatusCode == HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
         var source = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("displayCode").GetString();
+        await Expect(await f.Staff.PostAsJsonAsync("/api/v1/service-orders/" + source + "/submit-draft", new { requestId = Guid.NewGuid() }), HttpStatusCode.NoContent);
         await Expect(await f.Manager.PostAsJsonAsync("/api/v1/service-orders/" + source + "/approve", new { requestId = Guid.NewGuid() }), HttpStatusCode.NoContent);
         var code = Code(await Create(f.Manager, Body(Guid.NewGuid())));
         await Post(f.Department, code, "confirm-recovery-intent", new { version = 1 });

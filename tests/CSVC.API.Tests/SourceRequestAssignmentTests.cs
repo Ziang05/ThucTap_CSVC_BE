@@ -292,10 +292,12 @@ public sealed class SourceRequestAssignmentTests
             requestId = Guid.NewGuid(), orderType = "Repair",
             items = expected.Select(item => new { deviceCode = item.Key, executionMethod = "OnSite", damageSessionId = item.Value })
         }), HttpStatusCode.Created);
-        Assert.Equal("PendingApproval", created.GetProperty("status").GetString());
+        Assert.Equal("Created", created.GetProperty("status").GetString());
         Assert.Equal(2, created.GetProperty("items").GetArrayLength());
         foreach (var item in created.GetProperty("items").EnumerateArray())
             Assert.Equal(expected[item.GetProperty("deviceCode").GetString()!], item.GetProperty("damageSessionId").GetGuid());
+        var orderRoute = orders + "/" + created.GetProperty("displayCode").GetString();
+        await Expect(await f.Staff.PostAsJsonAsync(orderRoute + "/submit-draft", new { requestId = Guid.NewGuid() }));
         var blocked = (await Read(await f.Staff.GetAsync(sessions + "?status=Open"))).GetProperty("items").EnumerateArray().ToArray();
         Assert.All(blocked, session =>
         {
@@ -303,7 +305,6 @@ public sealed class SourceRequestAssignmentTests
             Assert.Equal("ActiveRepair", session.GetProperty("repairBlock").GetString());
         });
 
-        var orderRoute = orders + "/" + created.GetProperty("displayCode").GetString();
         await Expect(await f.Manager.PostAsJsonAsync(orderRoute + "/approve", new { requestId = Guid.NewGuid() }));
         var approved = await Read(await f.Staff.GetAsync(orderRoute));
         var results = approved.GetProperty("items").EnumerateArray().Select(item => new
@@ -366,15 +367,16 @@ public sealed class SourceRequestAssignmentTests
         await Expect(await f.Department.PostAsJsonAsync(orders, command), HttpStatusCode.Forbidden);
         var order = await Read(await f.Staff.PostAsJsonAsync(orders, command), HttpStatusCode.Created);
         var code = order.GetProperty("displayCode").GetString();
-        Assert.Equal("PendingApproval", order.GetProperty("status").GetString());
+        Assert.Equal("Created", order.GetProperty("status").GetString());
         Assert.Equal(JsonValueKind.Null, order.GetProperty("sourceRequestCode").ValueKind);
         Assert.Equal(sessionId, order.GetProperty("items")[0].GetProperty("damageSessionId").GetGuid());
         Assert.Equal(code, (await Read(await f.Staff.PostAsJsonAsync(orders, command), HttpStatusCode.Created)).GetProperty("displayCode").GetString());
+        var route = orders + "/" + code;
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", new { requestId = Guid.NewGuid() }));
         await Expect(await f.Staff.PostAsJsonAsync(orders,
             new { requestId = Guid.NewGuid(), orderType = "Repair", items = command.items }), HttpStatusCode.Conflict);
 
-        var route = orders + "/" + code;
-        var approval = new { requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32() };
+        var approval = new { requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32() + 1 };
         await Expect(await f.Staff.PostAsJsonAsync(route + "/approve", approval), HttpStatusCode.Forbidden);
         await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", approval));
         var approved = await Read(await f.Staff.GetAsync(route));

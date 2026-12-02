@@ -120,7 +120,8 @@ public sealed class DamageSessionRepository(CsvcDbContext context) : IDamageSess
     private IQueryable<AttemptRow> Attempts(Guid[] sessionIds)
         => from item in context.ServiceOrderItems
            join order in context.ServiceOrders on item.ServiceOrderId equals order.Id
-           where item.DamageSessionId.HasValue && sessionIds.Contains(item.DamageSessionId.Value) && order.OrderType == ServiceOrderType.Repair
+           where !order.IsPrivate && item.DamageSessionId.HasValue && sessionIds.Contains(item.DamageSessionId.Value)
+               && order.OrderType == ServiceOrderType.Repair
            orderby order.CreatedAt descending, order.DisplayCode descending, item.Id
            select new AttemptRow(item.DamageSessionId!.Value, new DamageRepairAttemptDto(item.Id, order.DisplayCode, item.ItemNo,
                order.Status, item.ExecutionStatus, item.ExecutionMethod == ExecutionMethod.External &&

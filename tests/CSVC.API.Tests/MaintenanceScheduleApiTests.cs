@@ -125,15 +125,15 @@ public sealed class MaintenanceScheduleApiTests
         var due = (await fixture.Staff.GetFromJsonAsync<PagedResult<MaintenancePeriodDto>>(filter, Json))!;
         Assert.Equal(period.Id, Assert.Single(due.Items).Id);
 
-        var requests = new[] { Order(period.Id), Order(period.Id) };
-        var responses = await Task.WhenAll(requests.Select(order => fixture.Staff.PostAsJsonAsync(Orders, order, Json)));
+        var drafts = new[] { await fixture.CreateOrderAsync(Order(period.Id)), await fixture.CreateOrderAsync(Order(period.Id)) };
+        var responses = await Task.WhenAll(drafts.Select(order => fixture.SubmitAsync(order)));
         try
         {
-            var created = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Created);
+            var winner = Array.FindIndex(responses, response => response.StatusCode == HttpStatusCode.NoContent);
+            Assert.True(winner >= 0);
             var blocked = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Conflict);
             Assert.Contains("MAINTENANCE_PERIOD_ACTIVE_ORDER", await blocked.Content.ReadAsStringAsync());
-            var canceledOrder = (await created.Content.ReadFromJsonAsync<ServiceOrderDto>(Json))!;
-            await ExpectAsync(await fixture.Staff.PostAsJsonAsync(Orders + "/" + canceledOrder.DisplayCode + "/cancel",
+            await ExpectAsync(await fixture.Staff.PostAsJsonAsync(Orders + "/" + drafts[winner].DisplayCode + "/cancel",
                 new CancelServiceOrderRequest { RequestId = Guid.NewGuid(), Reason = "Reschedule" }, Json), HttpStatusCode.NoContent);
         }
         finally
@@ -178,12 +178,13 @@ public sealed class MaintenanceScheduleApiTests
         Assert.Equal(period.Id, Assert.Single(order.Items).MaintenancePeriodId);
         Assert.Equal(period.DueOn, Assert.Single(order.Items).MaintenanceDueOn);
         Assert.Equal(order.DisplayCode, (await fixture.CreateOrderAsync(manual)).DisplayCode);
+        await ExpectAsync(await fixture.SubmitAsync(order), HttpStatusCode.NoContent);
         using (var duplicate = await fixture.Staff.PostAsJsonAsync(Orders, Order(null), Json))
         {
             Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
             Assert.Contains("MAINTENANCE_PERIOD_ACTIVE_ORDER", await duplicate.Content.ReadAsStringAsync());
         }
-        await fixture.ApproveAsync(order);
+        await fixture.ApproveAsync(order with { Version = order.Version + 1 });
         // 18:00 UTC is already the next calendar day in Vietnam.
         fixture.Host.Clock.Advance(TimeSpan.FromHours(6));
         var success = Result(ServiceItemStatus.Completed);
@@ -305,8 +306,10 @@ public sealed class MaintenanceScheduleApiTests
         public async Task<ServiceOrderDto> ApproveNewOrderAsync(Guid periodId)
         {
             var order = await CreateOrderAsync(Order(periodId));
-            await ApproveAsync(order);
-            return order;
+            await ExpectAsync(await SubmitAsync(order), HttpStatusCode.NoContent);
+            var submitted = order with { Version = order.Version + 1 };
+            await ApproveAsync(submitted);
+            return submitted;
         }
 
         public async Task<ServiceOrderDto> CreateOrderAsync(CreateServiceOrderRequest request)
@@ -315,6 +318,10 @@ public sealed class MaintenanceScheduleApiTests
             Assert.True(response.StatusCode == HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
             return (await response.Content.ReadFromJsonAsync<ServiceOrderDto>(Json))!;
         }
+
+        public Task<HttpResponseMessage> SubmitAsync(ServiceOrderDto order)
+            => staff.PostAsJsonAsync(Orders + "/" + order.DisplayCode + "/submit-draft",
+                new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = order.Version }, Json);
 
         public async Task ApproveAsync(ServiceOrderDto order)
             => await ExpectAsync(await manager.PostAsJsonAsync(Orders + "/" + order.DisplayCode + "/approve",

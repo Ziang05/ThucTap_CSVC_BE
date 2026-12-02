@@ -17,6 +17,15 @@ public sealed class CreateServiceOrderRequest
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class EditServiceOrderDraftRequest
+{
+    public Guid RequestId { get; init; }
+    [Required, Range(0, int.MaxValue)] public int? Version { get; init; }
+    [Required, MinLength(1), MaxLength(100)] public List<ServiceItemRequest> Items { get; init; } = [];
+    [StringLength(4000)] public string? Notes { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class ServiceItemRequest
 {
     public Guid? MaintenancePeriodId { get; init; }
@@ -46,6 +55,14 @@ public sealed class ServiceTransitionRequest
 {
     public Guid RequestId { get; init; }
     [Range(0, int.MaxValue)] public int? Version { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ReturnServiceOrderRequest
+{
+    public Guid RequestId { get; init; }
+    [Required, Range(0, int.MaxValue)] public int? Version { get; init; }
+    [Required, StringLength(1000)] public string Reason { get; init; } = "";
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

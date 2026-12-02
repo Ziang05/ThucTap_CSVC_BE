@@ -147,7 +147,7 @@ public sealed class MaintenanceScheduleRepository(CsvcDbContext context) : IMain
     private IQueryable<AttemptRow> AttemptRows()
         => from item in context.ServiceOrderItems
            join order in context.ServiceOrders on item.ServiceOrderId equals order.Id
-           where order.OrderType == ServiceOrderType.Maintenance
+           where order.OrderType == ServiceOrderType.Maintenance && !order.IsPrivate
            select new AttemptRow
            {
                Id = item.Id, PeriodId = item.MaintenancePeriodId, DeviceId = item.DeviceId,

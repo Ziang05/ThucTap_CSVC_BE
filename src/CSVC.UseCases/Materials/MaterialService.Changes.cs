@@ -47,6 +47,7 @@ public sealed partial class MaterialService
             if (Clean(input.ServiceOrderCode) is not null)
             {
                 service = await services.GetAggregateAsync(Code(input.ServiceOrderCode), false, token) ?? throw MaterialErrors.Missing();
+                if (service.IsPrivate) throw MaterialErrors.Missing("Service order not found.");
                 await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, service.DisplayCode, actor.Id, token);
                 if (service.Status != ServiceWorkflowStatus.InProgress || !service.Items.Any(i => i.DeviceId == device.Id && i.ExecutionStatus == ServiceItemStatus.InProgress)) throw MaterialErrors.Invalid("The device must be in progress on this service order.");
                 if (!await serviceHolds.ExistsAsync(h => h.DeviceId == device.Id && h.ServiceOrderId == service.Id, token)) throw MaterialErrors.Conflict("DEVICE_BUSY", "The repair no longer holds this equipment.");

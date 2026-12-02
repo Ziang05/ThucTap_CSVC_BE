@@ -288,6 +288,7 @@ public sealed class TwoDepartmentLoanTests
             using var response=await Staff.PostAsJsonAsync("/api/v1/service-orders",new{requestId=Guid.NewGuid(),orderType="Maintenance",items=new[]{new{deviceCode=device,executionMethod="OnSite",workDescription="Maintain"}}});
             Assert.True(response.StatusCode==HttpStatusCode.Created,await response.Content.ReadAsStringAsync());
             var code=(await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("displayCode").GetString()!;
+            await Expect(await Staff.PostAsJsonAsync("/api/v1/service-orders/" + code + "/submit-draft", new { requestId = Guid.NewGuid() }), HttpStatusCode.NoContent);
             if(approve) await Expect(await Manager.PostAsJsonAsync("/api/v1/service-orders/"+code+"/approve",new{requestId=Guid.NewGuid()}),HttpStatusCode.NoContent);
             return code;
         }

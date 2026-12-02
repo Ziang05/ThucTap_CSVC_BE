@@ -28,6 +28,33 @@ public sealed class ServiceOrdersController(IServiceOrderService service) : Auth
         return CreatedAtAction(nameof(Get), new { code = order.DisplayCode }, order);
     }
 
+    [HttpPut("{code}/draft")]
+    public async Task<ActionResult<ServiceOrderDto>> EditDraft(string code, EditServiceOrderDraftRequest request, CancellationToken ct)
+        => Ok(await service.EditDraftAsync(code, request, ct));
+
+    [HttpPost("{code}/submit-draft")]
+    public async Task<IActionResult> SubmitDraft(string code, ServiceTransitionRequest request, CancellationToken ct)
+    {
+        await service.SubmitDraftAsync(code, request, ct);
+        return NoContent();
+    }
+
+    [HttpPost("{code}/withdraw")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Withdraw(string code, ServiceTransitionRequest request, CancellationToken ct)
+    {
+        await service.WithdrawForRevisionAsync(code, request, ct);
+        return NoContent();
+    }
+
+    [HttpPost("{code}/return-for-revision")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> ReturnForRevision(string code, ReturnServiceOrderRequest request, CancellationToken ct)
+    {
+        await service.ReturnForRevisionAsync(code, request, ct);
+        return NoContent();
+    }
+
     [HttpPost("{code}/approve")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Approve(string code, ServiceTransitionRequest request, CancellationToken ct)

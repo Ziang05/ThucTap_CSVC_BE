@@ -19,14 +19,32 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
 
     public Task<ServiceOrder?> GetAggregateAsync(string code, bool tracked, CancellationToken ct)
         => Aggregate(tracked).SingleOrDefaultAsync(x => x.DisplayCode == code, ct);
+    public Task<HashSet<Guid>> FindHeldDeviceIdsAsync(Guid orderId, CancellationToken ct)
+        => (from item in _context.ServiceOrderItems
+            join order in _context.ServiceOrders on item.ServiceOrderId equals order.Id
+            where order.Id == orderId
+                && (order.Status == ServiceWorkflowStatus.Created || order.Status == ServiceWorkflowStatus.PendingApproval)
+                && (_context.DeviceOperationHolds.Any(hold => hold.DeviceId == item.DeviceId)
+                    || _context.Set<ServiceOrderDeviceHold>().Any(hold => hold.DeviceId == item.DeviceId)
+                    || _context.Set<ExportDeviceGuard>().Any(guard => guard.DeviceId == item.DeviceId))
+            select item.DeviceId).ToHashSetAsync(ct);
+
+    public void RemoveDraftItems(ServiceOrder order)
+    {
+        var items = order.Items.ToArray();
+        _context.Set<RepairItemDetail>().RemoveRange(items.Select(item => item.RepairDetail).OfType<RepairItemDetail>());
+        _context.ServiceOrderItems.RemoveRange(items);
+        order.Items.Clear();
+    }
+
     public Task<ServiceOrder?> GetByCreateRequestAsync(Guid requestId, CancellationToken ct)
         => Aggregate(false).SingleOrDefaultAsync(x => x.CreateRequestId == requestId, ct);
     public Task<ServiceOrder?> GetByExportCodeAsync(string code, bool tracked, CancellationToken ct)
         => Aggregate(tracked).SingleOrDefaultAsync(x => x.ExportSlips.Any(e => e.DisplayCode == code), ct);
 
-    public async Task<PagedResult<ServiceOrder>> ListAsync(ServiceOrderListQuery query, CancellationToken ct)
+    public async Task<PagedResult<ServiceOrder>> ListAsync(ServiceOrderListQuery query, Guid viewerId, CancellationToken ct)
     {
-        var source = Aggregate(false);
+        var source = Aggregate(false).Where(x => !x.IsPrivate || x.CreatedByAccountId == viewerId);
         if (query.OrderType is { } type) source = source.Where(x => x.OrderType == type);
         if (query.Status is { } status) source = source.Where(x => x.Status == status);
         if (!string.IsNullOrWhiteSpace(query.Search))

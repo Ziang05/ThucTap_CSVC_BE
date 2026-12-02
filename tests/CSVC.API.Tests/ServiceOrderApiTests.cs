@@ -35,6 +35,147 @@ public sealed class ServiceOrderApiTests
         await Expect(await f.Staff.PostAsJsonAsync(Exports, f.ExportRequest(a.DisplayCode), Json), HttpStatusCode.Conflict);
     }
 
+    [PostgreSqlTheory]
+    [InlineData(ServiceOrderType.Maintenance)]
+    [InlineData(ServiceOrderType.Repair)]
+    public async Task Only_the_creator_can_edit_and_publish_a_private_order(ServiceOrderType type)
+    {
+        await using var f = await Fixture.CreateAsync();
+        var request = f.Request(type);
+        var draft = await f.CreateOrder(request, publish: false);
+        var route = Root + "/" + draft.DisplayCode;
+        Assert.Equal(ServiceWorkflowStatus.Created, draft.Status);
+        Assert.Single((await f.Staff.GetFromJsonAsync<CSVC.UseCases.Common.PagedResult<ServiceOrderDto>>(
+            Root + "?status=Created", Json))!.Items);
+        Assert.Empty((await f.Manager.GetFromJsonAsync<CSVC.UseCases.Common.PagedResult<ServiceOrderDto>>(
+            Root + "?status=Created", Json))!.Items);
+        await Expect(await f.Manager.GetAsync(route), HttpStatusCode.NotFound);
+        await Expect(await f.Manager.GetAsync(route + "/history"), HttpStatusCode.NotFound);
+
+        var version = draft.Version;
+        var edit = new EditServiceOrderDraftRequest
+        {
+            RequestId = Guid.NewGuid(), Version = version, Notes = "Updated notes", Items = [request.Items[1], request.Items[0]]
+        };
+        var early = new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = version };
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", early, Json), HttpStatusCode.NotFound);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/submit-draft", early, Json), HttpStatusCode.NotFound);
+        await Expect(await f.Manager.PutAsJsonAsync(route + "/draft", edit, Json), HttpStatusCode.NotFound);
+
+        await Expect(await f.Staff.PutAsJsonAsync(route + "/draft", edit, Json), HttpStatusCode.OK);
+        await Expect(await f.Staff.PutAsJsonAsync(route + "/draft", edit, Json), HttpStatusCode.OK);
+        var updated = await f.GetOrder(draft.DisplayCode);
+        Assert.Equal(ServiceWorkflowStatus.Created, updated.Status);
+        Assert.Equal(version + 1, updated.Version);
+        Assert.Equal(edit.Notes, updated.Notes);
+        Assert.Equal(edit.Items.Select(item => item.DeviceCode), updated.Items.Select(item => item.DeviceCode));
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", early, Json), HttpStatusCode.Conflict, "VERSION_CONFLICT");
+
+        var submit = new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = updated.Version };
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", submit, Json), HttpStatusCode.NoContent);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", submit, Json), HttpStatusCode.NoContent);
+        var published = await f.Manager.GetFromJsonAsync<ServiceOrderDto>(route, Json);
+        Assert.Equal(ServiceWorkflowStatus.PendingApproval, published!.Status);
+        Assert.Equal(updated.Version + 1, published.Version);
+        await f.InDb(async db => Assert.Empty(await db.Set<ServiceOrderDeviceHold>().ToListAsync()));
+        await f.Approve(draft.DisplayCode, new() { RequestId = Guid.NewGuid(), Version = published.Version });
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(ServiceOrderType.Maintenance, false)]
+    [InlineData(ServiceOrderType.Repair, true)]
+    public async Task Pending_order_can_be_revised_and_resubmitted_after_a_device_is_held(ServiceOrderType type, bool returned)
+    {
+        await using var f = await Fixture.CreateAsync();
+        var request = f.Request(type);
+        var order = await f.CreateOrder(request);
+        var route = Root + "/" + order.DisplayCode;
+        var transition = new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = order.Version };
+        var revision = new ReturnServiceOrderRequest { RequestId = Guid.NewGuid(), Version = order.Version, Reason = "Device reserved by another order" };
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/withdraw", transition, Json), HttpStatusCode.Forbidden);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/return-for-revision", revision, Json), HttpStatusCode.Forbidden);
+
+        var holdingRequest = f.Request(ServiceOrderType.Repair);
+        var holdingOrder = await f.CreateOrder(new()
+        {
+            RequestId = Guid.NewGuid(), OrderType = holdingRequest.OrderType, Items = [holdingRequest.Items[0]]
+        });
+        await f.Approve(holdingOrder.DisplayCode);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", transition, Json), HttpStatusCode.Conflict, "DEVICE_BUSY");
+
+        if (returned)
+        {
+            await Expect(await f.Manager.PostAsJsonAsync(route + "/return-for-revision", new ReturnServiceOrderRequest
+            {
+                RequestId = Guid.NewGuid(), Version = order.Version, Reason = " "
+            }, Json), HttpStatusCode.BadRequest);
+            await Expect(await f.Manager.PostAsJsonAsync(route + "/return-for-revision", revision, Json), HttpStatusCode.NoContent);
+            await Expect(await f.Manager.PostAsJsonAsync(route + "/return-for-revision", revision, Json), HttpStatusCode.NoContent);
+        }
+        else
+        {
+            await Expect(await f.Staff.PostAsJsonAsync(route + "/withdraw", transition, Json), HttpStatusCode.NoContent);
+            await Expect(await f.Staff.PostAsJsonAsync(route + "/withdraw", transition, Json), HttpStatusCode.NoContent);
+        }
+
+        var draft = await f.GetOrder(order.DisplayCode);
+        Assert.Equal(ServiceWorkflowStatus.Created, draft.Status);
+        Assert.Equal(order.Version + 1, draft.Version);
+        Assert.Equal(request.Items[0].DeviceCode, Assert.Single(draft.Items, item => item.HeldByAnotherOrder == true).DeviceCode);
+        await Expect(await f.Manager.GetAsync(route), HttpStatusCode.NotFound);
+        var audit = await f.Staff.GetFromJsonAsync<CSVC.UseCases.Common.PagedResult<ServiceHistoryDto>>(route + "/history", Json);
+        var entry = Assert.Single(audit!.Items, item => item.ActionCode == (returned ? "DRAFT_RETURNED" : "DRAFT_WITHDRAWN"));
+        using var after = JsonDocument.Parse(entry.AfterData!);
+        Assert.Equal(returned, after.RootElement.TryGetProperty("revisionReason", out var savedReason));
+        if (returned) Assert.Equal(revision.Reason, savedReason.GetString());
+
+        var edit = new EditServiceOrderDraftRequest { RequestId = Guid.NewGuid(), Version = draft.Version, Items = [request.Items[1]] };
+        await Expect(await f.Staff.PutAsJsonAsync(route + "/draft", edit, Json), HttpStatusCode.OK);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft",
+            new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = draft.Version + 1 }, Json), HttpStatusCode.NoContent);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", transition, Json), HttpStatusCode.Conflict, "VERSION_CONFLICT");
+        await f.Approve(order.DisplayCode);
+        var approved = await f.GetOrder(order.DisplayCode);
+        Assert.Equal(ServiceWorkflowStatus.InProgress, approved.Status);
+        Assert.Equal(request.Items[1].DeviceCode, Assert.Single(approved.Items).DeviceCode);
+    }
+
+    [PostgreSqlFact]
+    public async Task Draft_detail_marks_only_devices_held_by_another_order()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var draft = await f.CreateOrder(publish: false);
+        Assert.All((await f.GetOrder(draft.DisplayCode)).Items, item => Assert.False(item.HeldByAnotherOrder));
+
+        var request = f.Request(ServiceOrderType.Repair);
+        var holdingOrder = await f.CreateOrder(new()
+        {
+            RequestId = Guid.NewGuid(), OrderType = request.OrderType, Items = [request.Items[0]]
+        });
+        await f.Approve(holdingOrder.DisplayCode);
+
+        var refreshed = await f.GetOrder(draft.DisplayCode);
+        Assert.Equal(request.Items[0].DeviceCode, Assert.Single(refreshed.Items, item => item.HeldByAnotherOrder == true).DeviceCode);
+        Assert.All((await f.GetOrder(holdingOrder.DisplayCode)).Items, item => Assert.Null(item.HeldByAnotherOrder));
+    }
+
+    [PostgreSqlFact]
+    public async Task Canceling_a_draft_keeps_it_private()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var draft = await f.CreateOrder(publish: false);
+        var route = Root + "/" + draft.DisplayCode;
+        var cancel = new CancelServiceOrderRequest { RequestId = Guid.NewGuid(), Version = draft.Version, Reason = "No longer needed" };
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/cancel", cancel, Json), HttpStatusCode.NotFound);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/cancel", cancel, Json), HttpStatusCode.NoContent);
+        Assert.Equal(ServiceWorkflowStatus.Canceled, (await f.GetOrder(draft.DisplayCode)).Status);
+        await Expect(await f.Manager.GetAsync(route), HttpStatusCode.NotFound);
+        Assert.Empty((await f.Manager.GetFromJsonAsync<CSVC.UseCases.Common.PagedResult<ServiceOrderDto>>(
+            Root + "?status=Canceled", Json))!.Items);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft",
+            new ServiceTransitionRequest { RequestId = Guid.NewGuid() }, Json), HttpStatusCode.Conflict, "INVALID_WORKFLOW_TRANSITION");
+    }
+
     [PostgreSqlFact]
     public async Task Approval_acquires_owned_holds_with_actor_time_and_retries_once()
     {
@@ -55,7 +196,7 @@ public sealed class ServiceOrderApiTests
     public async Task Competing_source_approvals_have_one_winner_and_no_partial_hold_set()
     {
         await using var f = await Fixture.CreateAsync(); var a = await f.CreateOrder(); var b = await f.CreateOrder();
-        var responses = await Task.WhenAll(new[] { a, b }.Select(o => f.Manager.PostAsJsonAsync(Root + "/" + o.DisplayCode + "/approve", new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = 0 }, Json)));
+        var responses = await Task.WhenAll(new[] { a, b }.Select(o => f.Manager.PostAsJsonAsync(Root + "/" + o.DisplayCode + "/approve", new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = o.Version }, Json)));
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.NoContent); Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
         await f.InDb(async db => { Assert.Equal(3, await db.Set<ServiceOrderDeviceHold>().CountAsync()); Assert.Equal(3, await db.ServiceOrderItems.CountAsync(i => i.ExecutionStatus == null)); });
         foreach (var response in responses) response.Dispose();
@@ -644,7 +785,7 @@ public sealed class ServiceOrderApiTests
         var order = await f.CreateOrder(); await f.Approve(order.DisplayCode);
         var export = await f.CreateExport(order.DisplayCode, [2]);
         await f.CreateReturn(f.ReturnRequest(export.DisplayCode, [2]));
-        var result = new RecordServiceResultsRequest { RequestId = Guid.NewGuid(), Version = 1, Items = [new() { ItemNo = 2, Result = ServiceItemStatus.Failed, Description = "Cannot repair" }] };
+        var result = new RecordServiceResultsRequest { RequestId = Guid.NewGuid(), Version = (await f.GetOrder(order.DisplayCode)).Version, Items = [new() { ItemNo = 2, Result = ServiceItemStatus.Failed, Description = "Cannot repair" }] };
         f.Host.Failures.FailNextServiceAction = "HOLD_RELEASED";
         await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + order.DisplayCode + "/results", result, Json), HttpStatusCode.ServiceUnavailable);
         await f.InDb(async db => { Assert.Equal(3, await db.Set<ServiceOrderDeviceHold>().CountAsync()); Assert.Empty(await db.ServiceOrderHistories.Where(h => h.ActionCode == "HOLD_RELEASED").ToListAsync()); });
@@ -872,12 +1013,16 @@ public sealed class ServiceOrderApiTests
         }
         public async Task<ExportSlipDto> GetExport(string code) => (await Staff.GetFromJsonAsync<ExportSlipDto>(Exports + "/" + code, Json))!;
         public async Task ExportResults(string code, RecordExportResultRequest request) => await Expect(await Staff.PostAsJsonAsync(Exports + "/" + code + "/result", request, Json), HttpStatusCode.NoContent);
-        public async Task<ServiceOrderDto> CreateOrder(CreateServiceOrderRequest? request = null)
+        public async Task<ServiceOrderDto> CreateOrder(CreateServiceOrderRequest? request = null, bool publish = true)
         {
             using var response = await Staff.PostAsJsonAsync(Root, request ?? Request(), Json);
             var body = await response.Content.ReadAsStringAsync();
             Assert.True(response.StatusCode == HttpStatusCode.Created, body);
-            return JsonSerializer.Deserialize<ServiceOrderDto>(body, Json)!;
+            var order = JsonSerializer.Deserialize<ServiceOrderDto>(body, Json)!;
+            if (!publish || order.Status != ServiceWorkflowStatus.Created) return order;
+            await Expect(await Staff.PostAsJsonAsync(Root + "/" + order.DisplayCode + "/submit-draft",
+                new ServiceTransitionRequest { RequestId = Guid.NewGuid(), Version = order.Version }, Json), HttpStatusCode.NoContent);
+            return await GetOrder(order.DisplayCode);
         }
         public async Task Approve(string code, ServiceTransitionRequest? request = null)
             => await Expect(await Manager.PostAsJsonAsync(Root + "/" + code + "/approve", request ?? new() { RequestId = Guid.NewGuid() }, Json), HttpStatusCode.NoContent);
