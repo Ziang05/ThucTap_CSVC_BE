@@ -17,15 +17,28 @@ public sealed partial class ServiceOrderService
             var actor = await RequireActorAsync(null, token); Validate(request); RequireRequest(request.RequestId);
             if (request.Items is null || request.Items.Any(i => i is null)) throw Validation("Return items are required.");
             ValidateSelection(request.Items.Select(i => i.ItemNo));
+            var serviceResults = new List<ServiceItemResultRequest>();
             foreach (var input in request.Items)
             {
                 Validate(input);
                 if (input.ConditionAtReturn is not (DeviceCondition.Good or DeviceCondition.Damaged)) throw Validation("Physical return condition must be Good or Damaged.");
+                if (input.ServiceResult is not { } serviceResult) continue;
+                Validate(serviceResult);
+                serviceResults.Add(new ServiceItemResultRequest
+                {
+                    ItemNo = input.ItemNo,
+                    Result = serviceResult.Result!.Value,
+                    Description = serviceResult.Description,
+                    Version = serviceResult.Version
+                });
             }
             if (Clean(request.HandoverPersonName) is null || request.ReceivedAt == default) throw Validation("Handover person and actual receivedAt are required.");
             var hash = Hash(new { source = Code(request.ExportSlipCode), handover = Clean(request.HandoverPersonName),
                 contact = Clean(request.HandoverPersonContact), receiver = Code(request.ReceivedByAccountCode), receivedAt = request.ReceivedAt.ToUniversalTime(),
                 notes = Clean(request.Notes), items = request.Items.OrderBy(i => i.ItemNo).Select(i => new { i.ItemNo, i.ConditionAtReturn, note = Clean(i.ReturnNote) }) });
+            if (serviceResults.Count > 0)
+                hash = Hash(new { returnHash = hash, results = serviceResults.OrderBy(i => i.ItemNo)
+                    .Select(i => new { i.ItemNo, i.Result, description = Clean(i.Description), i.Version }) });
             var prior = await orders.GetReturnByRequestAsync(request.RequestId, token);
             if (prior is not null)
             {
@@ -66,6 +79,13 @@ public sealed partial class ServiceOrderService
             }
             await returns.AddAsync(slip, token);
             await AuditReturnAsync(slip, null, actor, "RETURN_SLIP_RECORDED", token);
+            if (serviceResults.Count > 0)
+            {
+                // The result checks require the return and guard deletion to be visible in the same transaction.
+                await unitOfWork.CommitAsync(token);
+                await RecordResultsAsync(order.DisplayCode,
+                    new RecordServiceResultsRequest { RequestId = request.RequestId, Items = serviceResults }, token);
+            }
             return await ToReturnDtoAsync(slip, token);
         }, ct);
 

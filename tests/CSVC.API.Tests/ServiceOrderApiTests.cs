@@ -509,9 +509,26 @@ public sealed class ServiceOrderApiTests
         }, Json), HttpStatusCode.Conflict, "EXPORT_RETURN_PENDING");
         Assert.Equal(ServiceWorkflowStatus.InProgress, (await f.GetOrder(order.DisplayCode)).Status);
 
-        await f.CreateReturn(f.ReturnRequest(export.DisplayCode, [2]));
-        await f.Results(order.DisplayCode, [new() { ItemNo = 2, Result = ServiceItemStatus.Completed, Description = "Returned" },
-            new() { ItemNo = 1, Result = ServiceItemStatus.Completed, Description = "Completed on site" }]);
+        var returnRequest = f.ReturnRequest(export.DisplayCode, [2]);
+        var itemVersion = (await f.GetOrder(order.DisplayCode)).Items.Single(x => x.ItemNo == 2).Version;
+        returnRequest.Items[0] = new ReturnItemRequest
+        {
+            ItemNo = 2, ConditionAtReturn = DeviceCondition.Good,
+            ServiceResult = new ExternalServiceResultRequest { Result = ServiceItemStatus.Completed, Description = "Returned", Version = itemVersion + 1 }
+        };
+        await Expect(await f.Staff.PostAsJsonAsync("/api/v1/export-return-slips", returnRequest, Json),
+            HttpStatusCode.Conflict, "VERSION_CONFLICT");
+        Assert.False((await f.GetExport(export.DisplayCode)).Items.Single(x => x.ItemNo == 2).Returned);
+
+        returnRequest.Items[0] = new ReturnItemRequest
+        {
+            ItemNo = 2, ConditionAtReturn = DeviceCondition.Good,
+            ServiceResult = new ExternalServiceResultRequest { Result = ServiceItemStatus.Completed, Description = "Returned", Version = itemVersion }
+        };
+        var returned = await f.CreateReturn(returnRequest);
+        Assert.Equal(returned.DisplayCode, (await f.CreateReturn(returnRequest)).DisplayCode);
+        Assert.Equal(ServiceItemStatus.Completed, (await f.GetOrder(order.DisplayCode)).Items.Single(x => x.ItemNo == 2).ExecutionStatus);
+        await f.Results(order.DisplayCode, [new() { ItemNo = 1, Result = ServiceItemStatus.Completed, Description = "Completed on site" }]);
         Assert.Equal(ServiceWorkflowStatus.Completed, (await f.GetOrder(order.DisplayCode)).Status);
         await f.InDb(async db =>
         {

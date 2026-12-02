@@ -140,6 +140,15 @@ public sealed class ReturnItemRequest
     [Range(1,100)] public int ItemNo { get; init; }
     [EnumDataType(typeof(DeviceCondition))] public DeviceCondition ConditionAtReturn { get; init; }
     [StringLength(4000)] public string? ReturnNote { get; init; }
+    public ExternalServiceResultRequest? ServiceResult { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ExternalServiceResultRequest
+{
+    [Required, EnumDataType(typeof(ServiceItemStatus))] public ServiceItemStatus? Result { get; init; }
+    [Required, StringLength(4000)] public string Description { get; init; } = "";
+    [Range(0, int.MaxValue)] public int? Version { get; init; }
 }
 
 public sealed class ExportReturnListQuery
