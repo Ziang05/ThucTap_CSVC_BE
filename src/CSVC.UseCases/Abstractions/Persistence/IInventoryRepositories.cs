@@ -22,6 +22,8 @@ public interface IDeviceRepository : IRepository<Device>
     Task<PagedResult<DeviceReadModel>> ListAsync(DeviceListQuery query, Guid? departmentScope, CancellationToken cancellationToken = default);
     Task<DeviceReadModel?> GetByCodeAsync(string deviceCode, Guid? departmentScope, CancellationToken cancellationToken = default);
     Task<DeviceReadModel?> GetByBarcodeAsync(string barcode, Guid? departmentScope, CancellationToken cancellationToken = default);
+    Task<ILookup<Guid, DeviceReservationDto>> ListReservationsAsync(Guid[] deviceIds, Guid? departmentScope,
+        Guid accountId, bool canViewServiceOrders, CancellationToken cancellationToken = default);
     Task<int> CountByCategoryAsync(Guid categoryId, CancellationToken cancellationToken = default);
     Task<int> CountByManufacturerAsync(Guid manufacturerId, CancellationToken cancellationToken = default);
     Task<int> CountByAreaAsync(Guid areaId, bool includeDescendants, CancellationToken cancellationToken = default);

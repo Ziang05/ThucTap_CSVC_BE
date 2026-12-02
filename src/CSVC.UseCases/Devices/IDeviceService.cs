@@ -14,6 +14,7 @@ public interface IDeviceService
     Task<PagedResult<BorrowedDeviceDto>> BorrowedAsync(BorrowedDeviceListQuery query, CancellationToken cancellationToken);
     Task<PagedResult<DeviceDto>> ListAsync(DeviceListQuery query, CancellationToken cancellationToken);
     Task<DeviceDto> GetAsync(string deviceCode, CancellationToken cancellationToken);
+    Task<IReadOnlyList<DeviceReservationDto>> GetReservationsAsync(string deviceCode, CancellationToken cancellationToken);
     Task<DeviceDto> GetByBarcodeAsync(string barcode, CancellationToken cancellationToken);
     Task<DeviceDto> CreateAsync(CreateDeviceRequest request, CancellationToken cancellationToken);
     Task UpdateAsync(string deviceCode, UpdateDeviceRequest request, CancellationToken cancellationToken);

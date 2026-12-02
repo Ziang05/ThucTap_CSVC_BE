@@ -214,11 +214,30 @@ public sealed class EquipmentInitiatedRecoveryTests
         await Expect(await f.Manager.PostAsJsonAsync("/api/v1/service-orders/" + source + "/approve", new { requestId = Guid.NewGuid() }), HttpStatusCode.NoContent);
         var code = Code(await Create(f.Manager, Body(Guid.NewGuid())));
         await Post(f.Department, code, "confirm-recovery-intent", new { version = 1 });
+        const string devicePath = "/api/v1/devices/TB-ROLE-001";
+        var holds = await f.Manager.GetFromJsonAsync<JsonElement>(devicePath + "/reservations");
+        Assert.Equal(2, holds.GetArrayLength());
+        var recovery = holds.EnumerateArray().Single(x => x.GetProperty("documentType").GetString() == "Recovery");
+        Assert.Equal(code, recovery.GetProperty("documentCode").GetString());
+        Assert.Equal("/recovery?code=" + code, recovery.GetProperty("documentPath").GetString());
+        var maintenance = holds.EnumerateArray().Single(x => x.GetProperty("documentType").GetString() == "Maintenance");
+        Assert.Equal(source, maintenance.GetProperty("documentCode").GetString());
+        var detail = await f.Manager.GetFromJsonAsync<JsonElement>(devicePath);
+        Assert.Equal(2, detail.GetProperty("reservations").GetArrayLength());
+        var page = await f.Manager.GetFromJsonAsync<JsonElement>("/api/v1/devices?search=TB-ROLE-001");
+        Assert.Equal(2, page.GetProperty("items")[0].GetProperty("reservations").GetArrayLength());
+        var limited = await f.Department.GetFromJsonAsync<JsonElement>(devicePath + "/reservations");
+        Assert.Contains(limited.EnumerateArray(), x => x.GetProperty("documentCode").GetString() == code);
+        var hidden = limited.EnumerateArray().Single(x => x.GetProperty("documentCode").ValueKind == JsonValueKind.Null);
+        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("documentPath").ValueKind);
+        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("documentType").ValueKind);
         await Expect(await f.Department.PostAsJsonAsync(Root + "/" + code + "/confirm-source-handover", new { version = 2, items = Array.Empty<object>() }), HttpStatusCode.BadRequest);
         await Expect(await f.Department.PostAsJsonAsync(Root + "/" + code + "/confirm-source-handover", Conditions(2, rootCondition: "Missing")), HttpStatusCode.BadRequest);
         await Post(f.Department, code, "confirm-source-handover", Conditions(2));
         await Post(f.Staff, code, "handover-complete", Conditions(3));
         await f.InDb(async db => { Assert.Empty(await db.DeviceOperationHolds.ToListAsync()); Assert.Single(await db.Set<ServiceOrderDeviceHold>().ToListAsync()); });
+        var remaining = await f.Manager.GetFromJsonAsync<JsonElement>(devicePath + "/reservations");
+        Assert.Equal(source, Assert.Single(remaining.EnumerateArray()).GetProperty("documentCode").GetString());
     }
 
     [PostgreSqlFact]

@@ -47,9 +47,10 @@ public sealed partial class DeviceService(
         var dueDates = query.IncludeMaintenanceDue && page.Items.Count > 0 && await CanViewMaintenanceOrdersAsync(actor, ct)
             ? await maintenanceRepository.ListOpenDueDatesAsync(page.Items.Select(device => device.Id).ToArray(), maintenance.Today, ct)
             : null;
+        var holds = await ListReservationsAsync(page.Items, actor, ct);
         var items = page.Items.Select(device =>
         {
-            var dto = ToDto(device, actor.RoleCode != RoleCodes.DepartmentStaff);
+            var dto = ToDto(device, actor.RoleCode != RoleCodes.DepartmentStaff) with { Reservations = holds[device.Id].ToArray() };
             return dueDates is not null && dueDates.TryGetValue(device.Id, out var dueOn)
                 ? dto with { MaintenanceDueOn = dueOn }
                 : dto;
@@ -62,7 +63,21 @@ public sealed partial class DeviceService(
         var actor = await RequireActorAsync(false, ct);
         var result = await unitOfWork.Devices.GetByCodeAsync(ValidateDeviceCode(Uri.UnescapeDataString(deviceCode)), actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct)
             ?? throw Missing();
-        return ToDto(result, true);
+        var holds = await ListReservationsAsync([result], actor, ct);
+        return ToDto(result, true) with { Reservations = holds[result.Id].ToArray() };
+    }
+
+    public async Task<IReadOnlyList<DeviceReservationDto>> GetReservationsAsync(string deviceCode, CancellationToken ct)
+        => (await GetAsync(deviceCode, ct)).Reservations;
+
+    private async Task<ILookup<Guid, DeviceReservationDto>> ListReservationsAsync(
+        IEnumerable<DeviceReadModel> devices, Actor actor, CancellationToken ct)
+    {
+        var deviceIds = devices.Where(device => device.HasHold).Select(device => device.Id).ToArray();
+        if (deviceIds.Length == 0) return Array.Empty<DeviceReservationDto>().ToLookup(_ => Guid.Empty);
+        return await unitOfWork.Devices.ListReservationsAsync(deviceIds,
+            actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null,
+            actor.AccountId, await CanViewMaintenanceOrdersAsync(actor, ct), ct);
     }
 
     public async Task<DeviceDto> GetByBarcodeAsync(string barcode, CancellationToken ct)
@@ -72,7 +87,8 @@ public sealed partial class DeviceService(
         if (!BarcodePattern.IsMatch(value)) throw Validation("Barcode format is invalid.");
         var result = await unitOfWork.Devices.GetByBarcodeAsync(value, actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct)
             ?? throw Missing();
-        return ToDto(result, true);
+        var holds = await ListReservationsAsync([result], actor, ct);
+        return ToDto(result, true) with { Reservations = holds[result.Id].ToArray() };
     }
 
     public async Task<DeviceDto> CreateAsync(CreateDeviceRequest request, CancellationToken ct)

@@ -19,6 +19,29 @@ public sealed record DeviceDto(
     public string? BorrowerDepartmentCode { get; init; }
     public string? BorrowerDepartmentName { get; init; }
     public DateTimeOffset? LoanDueAt { get; init; }
+    public IReadOnlyList<DeviceReservationDto> Reservations { get; init; } = [];
+}
+
+public enum DeviceReservationType { Receipt, Loan, Transfer, Recovery, Allocation, Maintenance, Repair, Export }
+
+public sealed record DeviceReservationDto(DeviceReservationType? DocumentType, string? DocumentCode,
+    string? DocumentPath, DateTimeOffset? HeldAt, string? State)
+{
+    public static DeviceReservationDto ForDocument(DeviceReservationType type, string code, DateTimeOffset heldAt,
+        string? state, bool sourceInitiatedRecovery)
+        => new(type, code, $"{PagePath(type, sourceInitiatedRecovery)}?code={Uri.EscapeDataString(code)}", heldAt, state);
+
+    private static string PagePath(DeviceReservationType type, bool sourceInitiatedRecovery) => type switch
+    {
+        DeviceReservationType.Receipt => "/receipts",
+        DeviceReservationType.Loan => "/loans",
+        DeviceReservationType.Transfer or DeviceReservationType.Allocation => "/transfers",
+        DeviceReservationType.Recovery => sourceInitiatedRecovery ? "/transfers" : "/recovery",
+        DeviceReservationType.Maintenance => "/maintenance",
+        DeviceReservationType.Repair => "/repairs",
+        DeviceReservationType.Export => "/export-slips",
+        _ => throw new ArgumentOutOfRangeException(nameof(type))
+    };
 }
 
 public sealed record DeviceParentUpdateRequest(string? ParentDeviceCode);

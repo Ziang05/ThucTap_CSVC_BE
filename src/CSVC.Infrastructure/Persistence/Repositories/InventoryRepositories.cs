@@ -18,7 +18,7 @@ using CSVC.UseCases.DeviceTransfers.Models;
 
 namespace CSVC.Infrastructure.Persistence.Repositories;
 
-public sealed class DeviceRepository(CsvcDbContext context) : GenericRepository<Device>(context), IDeviceRepository
+public sealed partial class DeviceRepository(CsvcDbContext context) : GenericRepository<Device>(context), IDeviceRepository
 {
     public async Task<IReadOnlyDictionary<string, int>> AvailableStockByCategoryAsync(Guid departmentId, CancellationToken ct = default)
     {

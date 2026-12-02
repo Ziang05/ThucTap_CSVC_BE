@@ -39,6 +39,10 @@ public sealed class DevicesController(IDeviceService devices) : AuthenticatedApi
     public async Task<ActionResult<DeviceDto>> Get(string deviceCode, CancellationToken cancellationToken)
         => Ok(await devices.GetAsync(deviceCode, cancellationToken));
 
+    [HttpGet("{deviceCode}/reservations")]
+    public async Task<ActionResult<IReadOnlyList<DeviceReservationDto>>> Reservations(string deviceCode, CancellationToken cancellationToken)
+        => Ok(await devices.GetReservationsAsync(deviceCode, cancellationToken));
+
     [HttpPost]
     [ProducesResponseType<DeviceDto>(StatusCodes.Status201Created)]
     public async Task<ActionResult<DeviceDto>> Create(CreateDeviceRequest request, CancellationToken cancellationToken)
