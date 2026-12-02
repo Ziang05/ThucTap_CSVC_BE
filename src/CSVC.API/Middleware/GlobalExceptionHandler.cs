@@ -33,8 +33,8 @@ public sealed class GlobalExceptionHandler(
 
         if (status >= 500)
         {
-            logger.LogError("Unhandled request failure. RequestId: {RequestId}, ErrorType: {ErrorType}",
-                httpContext.Items[RequestContextMiddleware.ItemKey], exception.GetType().Name);
+            logger.LogError("Unhandled request failure. RequestId: {RequestId}, StatusCode: {StatusCode}, ErrorCode: {ErrorCode}, ErrorType: {ErrorType}",
+                httpContext.Items[RequestContextMiddleware.ItemKey], status, code, exception.GetType().Name);
         }
 
         httpContext.Response.StatusCode = status;
