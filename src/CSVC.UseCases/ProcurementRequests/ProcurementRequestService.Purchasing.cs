@@ -19,6 +19,7 @@ public sealed partial class ProcurementRequestService
 
     private static void RequireEquipmentPurchase(ProcurementRequest request)
     {
+        RequireExecutionScope(request);
         if (request.RequestType != ProcurementRequestType.Purchase || !request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment))
             throw Invalid("Select a purchasing request with equipment lines.");
     }

@@ -1,5 +1,13 @@
 # Đồng bộ API và database Docker local
 
+## Cập nhật phiếu yêu cầu / task — 02/12/2026
+
+API Docker local đã đồng bộ với source và migration `20261202084253_ProcurementRequestTasks`. Khi đồng bộ cũng áp dụng bốn migration đã có trong source nhưng còn thiếu ở local: `DeviceDamageSessions`, `CloseResolvedDamageSessionsFromRepairResults`, `ExportSlipsWithoutApproval`, `RequireReturnBeforeServiceResults`. Đã restore backup vào database riêng `csvc_tasks_upgrade_20261202`, diễn tập nâng cấp thành công rồi mới áp dụng vào local chính. Health `/health/live` và `/health/ready` đều HTTP 200, Healthy.
+
+Sao lưu cuối trước nâng cấp: `%LOCALAPPDATA%/CSVC/backups/before-request-tasks-final-20261202.dump`; bản ứng dụng trước nâng cấp nằm ở thư mục `before-request-tasks-api-20261202` cùng nơi. Đối chiếu giữ nguyên số bản ghi ở 10 bảng: yêu cầu, dòng yêu cầu, liên kết chứng từ, lịch sử yêu cầu, tài khoản, thiết bị, phiếu nhập thiết bị, phiếu dịch vụ, chứng từ vật tư và điều chuyển. Không chạy seed/giả lập trên database local chính.
+
+FE build và lint đạt; 124 kiểm tra FE đạt. Các kiểm tra API về task, phân công, mua sắm và hoàn thành đã chạy trên database test riêng; gồm task có nhiều nhóm, cùng người phụ trách nhiều task, nhiều người phụ trách các task khác nhau, bàn giao chung thiết bị/vật tư, đối chiếu cập nhật nguồn và hủy task. Hướng dẫn tại [phân công yêu cầu và task](source-request-assignment.md).
+
 ## Trạng thái hiện tại sau CV-02–CV-05
 
 API tại `http://localhost:8080` đã nâng cấp thêm `DevicePackagesReadOnlyReferences` và `ProcurementFulfillmentAcceptance`; live/ready đạt và không còn migration nguồn chờ áp dụng. Đã backup mới, diễn tập restore/nâng cấp trên bản sao, đối chiếu số bản ghi và định danh trước/sau. Không chạy PMMS giả lập trên database local chính.

@@ -18,7 +18,10 @@ public sealed class ProcurementRequestConfiguration : IEntityTypeConfiguration<P
         b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.DisplayCode).HasMaxLength(32).IsRequired(); b.HasIndex(x => x.DisplayCode).IsUnique();
         b.Property(x => x.Source).HasMaxLength(32).IsRequired(); b.Property(x => x.ExternalCode).HasMaxLength(64).IsRequired();
-        b.HasIndex(x => new { x.Source, x.ExternalCode }).IsUnique();
+        b.HasIndex(x => new { x.Source, x.ExternalCode }).IsUnique().HasFilter("parent_request_id IS NULL");
+        b.Property(x => x.TaskGroupKey).HasMaxLength(200);
+        b.HasMany(x => x.Tasks).WithOne(x => x.ParentRequest).HasForeignKey(x => x.ParentRequestId).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => new { x.ParentRequestId, x.TaskGroupKey }).IsUnique();
         b.Property(x => x.RequestType).HasConversion<string>().HasMaxLength(16);
         b.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
         b.Property(x => x.Title).HasMaxLength(200).IsRequired(); b.Property(x => x.RequestingDepartmentCode).HasMaxLength(32).IsRequired();

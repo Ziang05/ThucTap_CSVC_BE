@@ -8,7 +8,7 @@ using CSVC.UseCases.Settings;
 
 namespace CSVC.UseCases.ProcurementRequests;
 
-// The source request is the responsibility boundary; no second task aggregate is created.
+// Responsibility belongs to each executable task, or to an unsplit legacy request.
 public interface IRequestAssignmentPolicy
 {
     Task RequireAsync(string? sourceCode, Guid actorId, CancellationToken ct);
@@ -33,6 +33,8 @@ public sealed class RequestAssignmentPolicy(IProcurementRequestRepository reques
     }
     private async Task RequireOwnerAsync(ProcurementRequest request, Guid actorId, CancellationToken ct, bool allowClosed)
     {
+        if (await records.ExistsAsync(t => t.ParentRequestId == request.Id, ct))
+            throw new UseCaseException(FailureKind.Conflict, "SOURCE_TASK_REQUIRED", "Select an individual task before executing this request.");
         if (request.AssigneeAccountId is null) throw new UseCaseException(FailureKind.Conflict, "SOURCE_REQUEST_UNASSIGNED", "The QTTB manager must assign this request before execution.");
         var account = await uow.Accounts.GetByIdAsync(actorId, ct);
         var role = account is null ? null : await uow.Roles.GetByIdAsync(account.RoleId, ct);
