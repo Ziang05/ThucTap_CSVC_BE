@@ -7,7 +7,6 @@ using CSVC.Core.Materials;
 using CSVC.UseCases.Abstractions.Persistence;
 using CSVC.UseCases.Common;
 using CSVC.UseCases.Devices;
-using CSVC.UseCases.DeviceTransfers;
 using CSVC.UseCases.ProcurementRequests;
 using CSVC.UseCases.Settings;
 
@@ -24,7 +23,7 @@ public sealed partial class MaterialService(MaterialAccess access, IMaterialStor
     IProcurementRequestRepository requests, IRepository<CSVC.Core.ProcurementRequests.ProcurementRequest> requestRecords,
     IRepository<CSVC.Core.ProcurementRequests.ProcurementDocumentLink> requestLinks,
     IRepository<CSVC.Core.ProcurementRequests.ProcurementRequestEvent> requestEvents,
-    IDeviceReservationPolicy reservations, IDeviceTransferService transferService, IDeviceService deviceService, MaterialDeliveryScope deliveryScope,
+    IDeviceReservationPolicy reservations,
     IRepository<CSVC.Core.ServiceOrders.ServiceOrderDeviceHold> serviceHolds, IRepository<CSVC.Core.ServiceOrders.ExportDeviceGuard> exportGuards,
     TimeProvider clock, IRequestAssignmentPolicy assignment, IProcurementWorkflow procurement) : IMaterialService
 {

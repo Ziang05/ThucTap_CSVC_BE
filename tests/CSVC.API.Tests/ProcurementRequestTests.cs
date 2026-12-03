@@ -80,7 +80,7 @@ public sealed class ProcurementRequestTests
     public async Task Source_replay_versions_mapping_and_scope_history_are_preserved()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
-        var body = Event("PMMS-REPLAY", lines: [Line(category: "UNKNOWN")]);
+        var body = Event("PMMS-REPLAY", lines: [Line(category: "UNKNOWN")], department: "UNKNOWN_DEPARTMENT");
         var first = await Send(f, body);
         Assert.Equal("NeedsMapping", first.GetProperty("outcome").GetString());
         var code = first.GetProperty("displayCode").GetString()!;

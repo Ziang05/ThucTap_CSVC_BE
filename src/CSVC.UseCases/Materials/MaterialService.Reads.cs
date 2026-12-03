@@ -1,13 +1,33 @@
 using CSVC.Core.Materials;
 using CSVC.Core.ProcurementRequests;
 using CSVC.UseCases.Common;
+using CSVC.UseCases.Exceptions;
 
 namespace CSVC.UseCases.Materials;
 
 public sealed partial class MaterialService
 {
     public async Task<PagedResult<MaterialDocumentSummary>> DocumentsAsync(MaterialQuery q, CancellationToken ct)
-    { var actor = await access.RequireAsync(ct, allowDepartment: true); Query(q); return await store.DocumentsAsync(q, actor, ct); }
+    {
+        var actor = await access.RequireAsync(ct, allowDepartment: true); Query(q);
+        var result = await store.DocumentsAsync(q, actor, ct);
+        if (!actor.Staff) return result;
+        var items = new List<MaterialDocumentSummary>();
+        foreach (var summary in result.Items)
+        {
+            var eligible = summary.Status == (summary.Kind == MaterialDocumentKind.Adjustment ? MaterialDocumentStatus.Approved : MaterialDocumentStatus.Ready);
+            var doc = eligible ? await documents.FirstOrDefaultAsync(d => d.Code == summary.Code, ct) : null;
+            items.Add(summary with { CanPost = doc is not null && await CanPostAsync(doc, actor, ct) });
+        }
+        return result with { Items = items };
+    }
+    private async Task<bool> CanPostAsync(MaterialDocument doc, MaterialActor actor, CancellationToken ct)
+    {
+        if (!actor.Staff || doc.DepartmentId != actor.DepartmentId || doc.PostedAt != null
+            || doc.Status != (doc.Kind == MaterialDocumentKind.Adjustment ? MaterialDocumentStatus.Approved : MaterialDocumentStatus.Ready)) return false;
+        try { await assignment.RequireMaterialAsync(doc, actor.Id, ct); return true; }
+        catch (UseCaseException error) when (error.Kind is FailureKind.Forbidden or FailureKind.NotFound or FailureKind.Conflict) { return false; }
+    }
     public async Task<MaterialDocumentDetail> GetDocumentAsync(string code, CancellationToken ct)
     {
         var actor = await access.RequireAsync(ct, allowDepartment: true);
@@ -60,12 +80,16 @@ public sealed partial class MaterialService
                 doc.Kind == MaterialDocumentKind.Issue ? await PendingReturnAsync(line.Id, MaterialDocumentKind.ReceiveRecovered, null, ct) : 0));
         }
         string? transferCode = null; var internalUse = false; var requirements = new List<MaterialDeliveryRequirement>();
+        var sourceReadyForReceipt = false;
         if (doc.Kind == MaterialDocumentKind.Issue && doc.ProcurementRequestId is { } requestId)
         {
             var record = await requestRecords.GetByIdAsync(requestId, ct);
             var request = record is null ? null : await requests.GetAsync(record.DisplayCode, false, ct);
             if (request is not null)
             {
+                sourceReadyForReceipt = request.Tasks.Count == 0 && request.Status is ProcurementRequestStatus.AwaitingHandover or ProcurementRequestStatus.AwaitingReceipt
+                    && !request.RequiresReview && request.MappingIssue is null
+                    && (actor.Department || request.AssigneeAccountId == actor.Id);
                 requirements.AddRange(request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment)
                     .Select(l => new MaterialDeliveryRequirement(l.SourceLineCode, l.Description, (int)l.Quantity, l.CategoryCode)));
                 internalUse = requirements.Count > 0 && doc.TargetDepartmentId == doc.DepartmentId;
@@ -76,7 +100,7 @@ public sealed partial class MaterialService
                 }
             }
         }
-        return new(await store.SummaryAsync(doc.Id, ct), doc.ReferenceDate, doc.Reference, doc.Notes, supplier?.DisplayCode, supplier?.Name,
+        return new((await store.SummaryAsync(doc.Id, ct)) with { CanPost = await CanPostAsync(doc, actor, ct) }, doc.ReferenceDate, doc.Reference, doc.Notes, supplier?.DisplayCode, supplier?.Name,
             Account(doc.ApprovedByAccountId), doc.ApprovedAt, Account(doc.ReceivedByAccountId), doc.ReceivedAt,
             Account(doc.TargetResponsibleAccountId), service?.DisplayCode, transferCode, internalUse, requirements, lines,
             doc.Kind == MaterialDocumentKind.Issue && doc.Status == MaterialDocumentStatus.Completed && doc.PostedAt != null
@@ -85,7 +109,7 @@ public sealed partial class MaterialService
                 && doc.TargetDepartmentId == actor.DepartmentId && (actor.Staff || actor.Department),
             doc.Kind is MaterialDocumentKind.ReturnUnused or MaterialDocumentKind.ReceiveRecovered
                 && doc.Status == MaterialDocumentStatus.PendingApproval && (actor.Staff || actor.Manager),
-            doc.Kind == MaterialDocumentKind.Issue && doc.ProcurementRequestId != null && doc.Status == MaterialDocumentStatus.AwaitingReceipt
+            sourceReadyForReceipt && doc.Kind == MaterialDocumentKind.Issue && doc.ProcurementRequestId != null && doc.Status == MaterialDocumentStatus.AwaitingReceipt
                 && doc.TargetDepartmentId == actor.DepartmentId && (actor.Staff || actor.Department));
     }
     private async Task<EquipmentChangeDto> ChangeDtoAsync(EquipmentChange change, CancellationToken ct)

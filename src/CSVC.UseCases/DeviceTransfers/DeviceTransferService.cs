@@ -74,6 +74,7 @@ public sealed partial class DeviceTransferService(
                 await ReserveAsync(transfer, transfer.Items.ToArray(), token);
                 transfer.Status = DeviceTransferStatus.Approved; transfer.Version++;
                 await AuditAsync(transfer, actor.AccountId, "TRANSFER_ALLOCATION_ISSUED", ["status"], null, SnapshotStatus(transfer), token);
+                await procurement.RefreshPurchaseForDocumentAsync(RequestDocumentKind.Allocation, transfer.TransferCode, actor.AccountId, token);
             }
             await unitOfWork.CommitAsync(token);
             var read = await unitOfWork.DeviceTransfers.GetByCodeAsync(transfer.TransferCode, actor.DepartmentId, actor.AccountId, token) ?? throw Missing();
@@ -218,7 +219,6 @@ public sealed partial class DeviceTransferService(
             var transfer = await LoadForActorAsync(transferCode, actor, token);
             if (actor.RoleCode == RoleCodes.EquipmentStaff) await assignment.RequireDocumentAsync(RequestDocumentKind.Allocation, transfer.TransferCode, actor.AccountId, token);
             if (transfer.Status != DeviceTransferStatus.Approved) throw Conflict("INVALID_WORKFLOW_TRANSITION", "Only an approved transfer can be completed.");
-            await procurement.RequireCombinedDeliveryAsync(transfer.TransferCode, token);
             RequireReceiver(transfer, actor);
             if (transfer.InitiationType == TransferInitiationType.EquipmentDepartment)
             {

@@ -33,14 +33,10 @@ public interface IMaterialStore
 }
 public interface IMaterialWorkflow
 {
+    Task<IReadOnlyDictionary<string, string?>> RequestCatalogsAsync(ProcurementRequest request, CancellationToken ct);
     Task<IReadOnlyList<ProcurementStockLine>> RequestStockAsync(ProcurementRequest request, Guid departmentId, CancellationToken ct);
     Task RequireServiceReconciledAsync(ServiceOrder order, IReadOnlyList<Guid> deviceIds, CancellationToken ct);
     Task ValidateServiceResultsAsync(ServiceOrder order, IReadOnlyList<ServiceOrderItem> items, CancellationToken ct);
     Task<IReadOnlyList<RequestDocumentDto>> RequestDocumentsAsync(ProcurementRequest request, CancellationToken ct);
     Task RequireRequestReadyAsync(ProcurementRequest request, CancellationToken ct);
-}
-// Only the server's combined receipt operation may confirm both equipment and materials together.
-public sealed class MaterialDeliveryScope
-{
-    public Guid? RequestId { get; set; }
 }

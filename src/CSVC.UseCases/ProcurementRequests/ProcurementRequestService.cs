@@ -21,7 +21,8 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
     IRepository<CSVC.Core.DamageReports.DamageReport> damageReports, TimeProvider clock,
     CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow, IRequestAssignmentPolicy assignment,
     CSVC.UseCases.ServiceOrders.IServiceOrderService repairExecution,
-    CSVC.UseCases.DeviceTransfers.IDeviceTransferService purchaseDelivery) : IProcurementRequestService
+    CSVC.UseCases.DeviceTransfers.IDeviceTransferService purchaseDelivery,
+    IRepository<CSVC.Core.Materials.MaterialItem> materialCatalog, IRepository<CSVC.Core.Materials.MaterialUnit> materialUnits) : IProcurementRequestService
 {
     public Task<PmmsEventResult> SimulateAsync(PmmsSimulatedEvent input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
@@ -113,7 +114,7 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
         if (!await uow.Departments.ExistsAsync(d => d.Code == payload.RequestingDepartmentCode && d.Status == EntityStatus.Active, ct)) issues.Add("Requesting department is unknown or inactive.");
         foreach (var line in payload.Lines)
         {
-            if (line.CategoryCode is { } category && !await uow.DeviceCategories.ExistsAsync(c => c.DisplayCode == category && c.Status == EntityStatus.Active, ct)) issues.Add($"Unknown or inactive category on line {line.SourceLineCode}.");
+            if (payload.RequestType != ProcurementRequestType.Purchase && line.CategoryCode is { } category && !await uow.DeviceCategories.ExistsAsync(c => c.DisplayCode == category && c.Status == EntityStatus.Active, ct)) issues.Add($"Unknown or inactive category on line {line.SourceLineCode}.");
             if (payload.RequestType != ProcurementRequestType.Repair) continue;
             var device = line.DeviceCode is null ? null : await uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode == line.DeviceCode, ct);
             if (device is null) issues.Add($"Repair device cannot be resolved on line {line.SourceLineCode}.");
@@ -166,7 +167,7 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
         return new(Summary(request), request.Source == "PMMS_SIMULATED", request.Contact, request.ContractReference, request.SupplierReference,
             request.SourceStatus, request.SourceCreatedAt, request.SourceUpdatedAt, request.Notes, request.MappingIssue, request.PendingSourcePayload,
             request.Result, request.ResultReason, request.ClosedAt,
-            request.Lines.OrderBy(l => l.SourceLineCode).Select(l => new ProcurementLineDto(l.SourceLineCode, l.Kind, l.Description, l.Quantity, l.Unit, l.CategoryCode, l.DeviceCode, l.DamageReportCode, l.Specialization)).ToArray(),
+            await workflow.LinesAsync(request, ct),
             documents, AggregateStatus(request) is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) && !documents.Any(d => d.Executed || d.Open))
         {
             CanSplit = actor.Role == RoleCodes.EquipmentManager && request.ParentRequestId is null && request.Tasks.Count == 0
@@ -181,9 +182,13 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             RequiresResultAcceptance = NeedsAcceptance(request),
             CanAcceptResults = request.Tasks.Count == 0 && IsReceiver(request, actor),
             CanConfirmReceipt = request.Tasks.Count == 0 && IsReceiver(request, actor) && request.RequestType == ProcurementRequestType.Purchase
-                && request.Status == ProcurementRequestStatus.AwaitingReceipt
+                && request.Status is ProcurementRequestStatus.AwaitingHandover or ProcurementRequestStatus.AwaitingReceipt
                 && !request.RequiresReview && request.MappingIssue is null
-                && !request.Lines.Any(line => line.Kind == ProcurementLineKind.Material),
+                && documents.Any(document => document.Kind == RequestDocumentKind.Allocation && document.Open),
+            CanConfirmMaterialReceipt = request.Tasks.Count == 0 && IsReceiver(request, actor) && request.RequestType == ProcurementRequestType.Purchase
+                && request.Status is ProcurementRequestStatus.AwaitingHandover or ProcurementRequestStatus.AwaitingReceipt
+                && !request.RequiresReview && request.MappingIssue is null
+                && documents.Any(document => document.Kind == RequestDocumentKind.MaterialIssue && document.Status == "AwaitingReceipt"),
             RepairResults = repairResults,
             ServiceEvidence = request.ServiceEvidenceJson is null ? null : new(ProcurementJson.Read<ServiceEvidenceLine[]>(request.ServiceEvidenceJson),
                 (await uow.Accounts.GetByIdAsync(request.ServiceRecordedByAccountId!.Value, ct))!.AccountCode, request.ServiceRecordedAt!.Value),
@@ -293,10 +298,11 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
                 {
                     var equipmentId = await equipment.RequireConfiguredAsync(ct);
                     if (!await uow.Departments.ExistsAsync(d => d.Id == equipmentId && d.Code == request.RequestingDepartmentCode, ct)) throw Conflict("SOURCE_REQUEST_INCOMPLETE", "The receiving department must confirm the separate allocation.");
-                    var receipt = documents.SingleOrDefault(d => d.Kind == RequestDocumentKind.Receipt && d.Status == "Completed") ?? throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Receive all devices before confirming internal use.");
+                    var receipts = documents.Where(d => d.Kind == RequestDocumentKind.Receipt && d.Status == "Completed").ToArray();
+                    if (receipts.Length == 0) throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Receive all devices before confirming internal use.");
                     foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment))
-                        if (receipt.Bindings.Count(b => b.SourceLineCode == line.SourceLineCode) != line.Quantity) throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Every requested device must be received and put into use.");
-                    var codes = receipt.Bindings.Select(b => b.DeviceCode).ToArray();
+                        if (receipts.SelectMany(r => r.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode) != line.Quantity) throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Every requested device must be received and put into use.");
+                    var codes = receipts.SelectMany(r => r.Bindings).Select(b => b.DeviceCode).ToArray();
                     var devices = await uow.Devices.FindAsync(d => codes.Contains(d.DeviceCode), ct);
                     if (devices.Count != codes.Length || devices.Any(d => d.DepartmentId != equipmentId || d.UseState != DeviceUseState.InUse || d.Quantity != 1)) throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Confirm every device's internal use first.");
                 }

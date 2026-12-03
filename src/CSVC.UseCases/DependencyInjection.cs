@@ -12,7 +12,6 @@ public static class DependencyInjection
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<Materials.MaterialAccess>();
-        services.AddScoped<Materials.MaterialDeliveryScope>();
         services.AddScoped<Materials.IMaterialService, Materials.MaterialService>();
         services.AddScoped<Materials.IMaterialWorkflow, Materials.MaterialWorkflow>();
         services.AddAutoMapper(_ => { }, typeof(AccountMappingProfile));

@@ -18,10 +18,10 @@ public static class ProcurementJson
     public static T Read<T>(string value) => JsonSerializer.Deserialize<T>(value, Options)!;
 }
 
-public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, IRepository<ProcurementDocumentLink> links,
+public sealed partial class ProcurementWorkflow(IProcurementRequestRepository requests, IRepository<ProcurementDocumentLink> links,
     IRepository<ProcurementRequestEvent> events, IUnitOfWork uow, IServiceOrderRepository services,
     IEquipmentDepartmentPolicy equipment, TimeProvider clock,
-    CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow, CSVC.UseCases.Materials.MaterialDeliveryScope deliveryScope,
+    CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow,
     IRepository<ProcurementRequest> requestRecords, IRequestAssignmentPolicy assignment) : IProcurementWorkflow
 {
     public async Task AttachAsync(string? sourceCode, RequestDocumentKind kind, string documentCode, Guid departmentId,
@@ -39,19 +39,31 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         if (!await uow.Departments.ExistsAsync(d => (kind == RequestDocumentKind.Repair || d.Id == departmentId) && d.Code == request.RequestingDepartmentCode && d.Status == EntityStatus.Active, ct))
             throw Invalid("The document must serve the source requesting department.");
         if ((kind == RequestDocumentKind.Repair) != (request.RequestType == ProcurementRequestType.Repair)) throw Invalid("Document type does not match the source request.");
-        var mixed = request.Lines.Any(l => l.Kind == ProcurementLineKind.Material);
         if (kind == RequestDocumentKind.Receipt && request.Status != ProcurementRequestStatus.TrackingPurchase
-            && !(mixed && await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct)))
+            && !await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct))
             throw Conflict("PURCHASE_TRACKING_REQUIRED", "Confirm purchase tracking before creating a receipt for this request.");
-        if (kind == RequestDocumentKind.InternalUse && request.Lines.Any(l => l.Kind == ProcurementLineKind.Material) && deliveryScope.RequestId != request.Id)
-            throw Conflict("COMBINED_DELIVERY_REQUIRED", "Confirm mixed equipment and materials from the material issue receipt operation.");
         var documents = await DocumentsAsync(request, ct);
-        if (!mixed && request.Status == ProcurementRequestStatus.TrackingPurchase && kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse
-            && !documents.Any(document => document.Kind == RequestDocumentKind.Receipt && document.Status == "Completed"))
-            throw Conflict("SOURCE_RECEIPT_NOT_COMPLETED", "Finish receiving the tracked purchase into QTTB before allocation.");
-        if (documents.Any(d => d.Kind == kind && (d.Open || d.Executed))) throw Conflict("SOURCE_DOCUMENT_ALREADY_EXISTS", "Finish the existing document or cancel its draft before creating a replacement.");
+        if (documents.Any(d => d.Kind == kind && (d.Open || d.Executed) && !(kind == RequestDocumentKind.Receipt && d.Status == "Completed")))
+            throw Conflict("SOURCE_DOCUMENT_ALREADY_EXISTS", "Finish the existing document or cancel its draft before creating a replacement.");
         var bindings = inputs.Select(i => i with { SourceLineCode = BusinessCode.Normalize(i.SourceLineCode) ?? "", DeviceCode = BusinessCode.Normalize(i.DeviceCode) ?? "", CategoryCode = BusinessCode.Normalize(i.CategoryCode), DamageReportCode = BusinessCode.Normalize(i.DamageReportCode) }).ToArray();
         if (bindings.Length == 0 || bindings.Select(b => b.DeviceCode).Distinct().Count() != bindings.Length) throw Invalid("Each device must be linked exactly once.");
+        foreach (var line in request.Lines.Where(l => request.RequestType == ProcurementRequestType.Purchase && l.Kind == ProcurementLineKind.Equipment))
+        {
+            var category = await CategoryAsync(line, ct);
+            var selected = bindings.Where(b => b.SourceLineCode == line.SourceLineCode).ToArray();
+            if (category is null && selected.Length > 0)
+            {
+                if (kind != RequestDocumentKind.Receipt) throw Conflict("SOURCE_CATALOG_REQUIRED", "Create or select the device category when preparing the first receipt.");
+                var codes = selected.Select(b => b.CategoryCode).Distinct().ToArray();
+                if (codes.Length != 1 || codes[0] is not { } selectedCategory || !await uow.DeviceCategories.ExistsAsync(c => c.DisplayCode == selectedCategory && c.Status == EntityStatus.Active, ct))
+                    throw Invalid("Select one active device category for each source line.");
+                category = selectedCategory;
+                await events.AddAsync(new ProcurementRequestEvent { RequestId = request.Id, Action = "CATALOG_RESOLVED", Outcome = "Resolved",
+                    Payload = ProcurementJson.Write(new { line.SourceLineCode, sourceCategoryCode = line.CategoryCode, categoryCode = category }),
+                    ActorAccountId = actorId, OccurredAt = clock.GetUtcNow() }, ct);
+            }
+            if (category is not null) line.CategoryCode = category;
+        }
         foreach (var binding in bindings)
         {
             var line = request.Lines.SingleOrDefault(l => l.SourceLineCode == binding.SourceLineCode) ?? throw Invalid("Every item needs a valid sourceLineCode.");
@@ -63,7 +75,9 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment))
         {
             var count = bindings.Count(b => b.SourceLineCode == line.SourceLineCode);
-            if (kind == RequestDocumentKind.Receipt ? count > line.Quantity : count != line.Quantity)
+            var previouslyReceived = documents.Where(d => d.Kind == RequestDocumentKind.Receipt && d.Executed)
+                .SelectMany(d => d.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode);
+            if (kind == RequestDocumentKind.Receipt ? count + previouslyReceived > line.Quantity : count != line.Quantity)
                 throw Invalid("The receipt may cover the missing stock; allocation and repair must cover the entire request at once.");
         }
         if (kind == RequestDocumentKind.Receipt && documents.Any(d => (d.Kind == RequestDocumentKind.Allocation || d.Kind == RequestDocumentKind.InternalUse) && (d.Open || d.Executed)))
@@ -72,29 +86,28 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         {
             if (documents.Any(d => d.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse && (d.Open || d.Executed)))
                 throw Conflict("SOURCE_DOCUMENT_ALREADY_EXISTS", "The request already has an allocation or internal-use record.");
-            var receipt = documents.SingleOrDefault(d => d.Kind == RequestDocumentKind.Receipt && (d.Open || d.Executed));
-            if (receipt is { Open: true }) throw Conflict("SOURCE_RECEIPT_NOT_COMPLETED", "Receive the purchase into QTTB first.");
-            if (receipt is not null && receipt.Bindings.Any(b => !bindings.Any(i => i.DeviceCode == b.DeviceCode && i.SourceLineCode == b.SourceLineCode)))
+            var receipts = documents.Where(d => d.Kind == RequestDocumentKind.Receipt && (d.Open || d.Executed)).ToArray();
+            if (receipts.Any(d => d.Open)) throw Conflict("SOURCE_RECEIPT_NOT_COMPLETED", "Receive the purchase into QTTB first.");
+            if (receipts.SelectMany(d => d.Bindings).Any(b => !bindings.Any(i => i.DeviceCode == b.DeviceCode && i.SourceLineCode == b.SourceLineCode)))
                 throw Invalid("Allocate every device received for this source request.");
             var equipmentId = await equipment.RequireConfiguredAsync(ct);
             var codes = bindings.Select(b => b.DeviceCode).ToArray();
             var selected = await uow.Devices.FindAsync(d => codes.Contains(d.DeviceCode), ct);
             if (selected.Count != codes.Length || selected.Any(d => d.DepartmentId != equipmentId || d.Quantity != 1 || d.UseState != CSVC.Core.Devices.DeviceUseState.InStorage))
                 throw Invalid("Allocate only received devices currently in QTTB storage.");
+            var stock = await StockAsync(request, ct);
+            if (stock.Lines.Concat(stock.MaterialLines).Any(l => l.CatalogMissing))
+                throw Conflict("SOURCE_CATALOG_REQUIRED", "Resolve every equipment and material catalog before allocation.");
+            if (!stock.CanAllocate) throw Conflict("SOURCE_STOCK_INSUFFICIENT", "The warehouse must fulfill every request line before allocation.");
         }
         await links.AddAsync(new ProcurementDocumentLink { RequestId = request.Id, Kind = kind, DocumentCode = documentCode,
             BindingsJson = ProcurementJson.Write(bindings), LinkedByAccountId = actorId, LinkedAt = clock.GetUtcNow() }, ct);
-        var previousStatus = request.Status;
         request.Version++;
-        if (request.RequestType == ProcurementRequestType.Purchase && kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse)
-            request.Status = ProcurementRequestStatus.AwaitingReceipt;
-        else if (request.RequestType == ProcurementRequestType.Repair && request.Status == ProcurementRequestStatus.Received)
+        if (request.RequestType == ProcurementRequestType.Repair && request.Status == ProcurementRequestStatus.Received)
             request.Status = ProcurementRequestStatus.InProgress;
-        if (request.RequestType == ProcurementRequestType.Purchase && previousStatus != request.Status)
-            await events.AddAsync(new ProcurementRequestEvent { RequestId = request.Id, Action = "PURCHASE_STATUS_CHANGED", Outcome = request.Status.ToString(),
-                ActorAccountId = actorId, OccurredAt = clock.GetUtcNow() }, ct);
         await events.AddAsync(new ProcurementRequestEvent { RequestId = request.Id, Action = "DOCUMENT_LINKED", Outcome = kind.ToString(),
             Reason = documentCode, ActorAccountId = actorId, OccurredAt = clock.GetUtcNow() }, ct);
+        if (request.RequestType == ProcurementRequestType.Purchase) await RefreshPurchaseAsync(request.Id, actorId, ct);
     }
 
     public async Task PreventLinkedEditAsync(RequestDocumentKind kind, string documentCode, CancellationToken ct)
@@ -183,13 +196,23 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         var materialIssue = documents.SingleOrDefault(document => document.Kind == RequestDocumentKind.MaterialIssue && (document.Open || document.Executed));
         var equipmentReceived = !hasEquipment || allocation is { Status: "Completed" };
         var materialReceived = !hasMaterials || materialIssue is { Status: "Completed" };
+        var equipmentHandoverReady = !hasEquipment || allocation is { Status: "Approved" or "Completed" };
+        var materialHandoverReady = !hasMaterials || materialIssue is { Executed: true };
         var complete = equipmentReceived && materialReceived && !request.Lines.Any(line => line.Kind == ProcurementLineKind.Service)
             && !documents.Any(document => document.Open) && !request.RequiresReview && request.MappingIssue is null;
         ProcurementRequestStatus next;
         if (complete) next = ProcurementRequestStatus.Completed;
-        else if (allocation is not null || materialIssue is not null) next = ProcurementRequestStatus.AwaitingReceipt;
-        else if (documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Status == "Completed"))
-            next = ProcurementRequestStatus.AwaitingHandover;
+        else if (allocation is not null || materialIssue is not null)
+            next = hasEquipment && hasMaterials && !(equipmentHandoverReady && materialHandoverReady)
+                ? ProcurementRequestStatus.AwaitingHandover : ProcurementRequestStatus.AwaitingReceipt;
+        else if (documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Status == "Completed")
+            || await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct))
+        {
+            var stock = await StockAsync(request, ct);
+            var ready = stock.CanAllocate && stock.MaterialLines.All(line => line.MissingQuantity == 0)
+                && !documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Open);
+            next = ready ? ProcurementRequestStatus.AwaitingHandover : ProcurementRequestStatus.TrackingPurchase;
+        }
         else if (request.Status == ProcurementRequestStatus.TrackingPurchase
             || documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Open)
             || await events.ExistsAsync(entry => entry.RequestId == request.Id && entry.Action == "PURCHASE_TRACKING_STARTED", ct))
@@ -220,14 +243,6 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
             throw Conflict("SOURCE_STOCK_CHANGED", "Some requested equipment is no longer in QTTB storage. Allocate the complete request from available stock.");
     }
 
-    public async Task RequireCombinedDeliveryAsync(string allocationCode, CancellationToken ct)
-    {
-        var link = await links.FirstOrDefaultAsync(l => l.Kind == RequestDocumentKind.Allocation && l.DocumentCode == allocationCode, ct);
-        if (link is null) return;
-        var record = (await requestRecords.GetByIdAsync(link.RequestId, ct))!;
-        var request = (await requests.GetAsync(record.DisplayCode, false, ct))!;
-        if (request.Lines.Any(l => l.Kind == ProcurementLineKind.Material) && deliveryScope.RequestId != link.RequestId) throw Conflict("COMBINED_DELIVERY_REQUIRED", "Receive equipment and material together from the linked material issue.");
-    }
     private static UseCaseException Invalid(string reason) => new(FailureKind.Validation, "SOURCE_DOCUMENT_INVALID", reason);
     private static UseCaseException Conflict(string code, string reason) => new(FailureKind.Conflict, code, reason);
 }
