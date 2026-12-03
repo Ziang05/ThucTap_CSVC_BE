@@ -141,7 +141,7 @@ public sealed record MaterialDocumentDetail(MaterialDocumentSummary Summary, Dat
     string? ReceivedByAccountCode, DateTimeOffset? ReceivedAt, string? TargetResponsibleAccountCode,
     string? ServiceOrderCode, string? CombinedTransferCode, bool CombinedInternalUse,
     IReadOnlyList<MaterialDeliveryRequirement> EquipmentRequirements, IReadOnlyList<MaterialLineDto> Lines,
-    bool CanRecordConsumption = false, bool CanSubmitReturn = false, bool CanApproveReturn = false);
+    bool CanRecordConsumption = false, bool CanSubmitReturn = false, bool CanApproveReturn = false, bool CanReceive = false);
 public sealed record MaterialDeliveryRequirement(string SourceLineCode, string Description, int Quantity, string? CategoryCode);
 public sealed record MaterialHistoryDto(string Action, string? Reason, string ActorAccountCode, DateTimeOffset OccurredAt, string? BeforeData, string AfterData);
 public sealed record MaterialMovementDto(string DocumentCode, MaterialDocumentKind Kind, string MaterialCode, string MaterialName,

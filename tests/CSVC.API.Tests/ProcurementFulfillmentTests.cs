@@ -49,6 +49,7 @@ public sealed class ProcurementFulfillmentTests
         await Expect(await f.Department.PostAsJsonAsync(route + "/accept-results", acceptance));
         await Expect(await f.Department.PostAsJsonAsync(route + "/accept-results", acceptance));
         d = await Detail(f, code);
+        Assert.Equal("Completed", d.GetProperty("summary").GetProperty("status").GetString());
         await Expect(await f.Staff.PostAsJsonAsync(route + "/service-evidence", Evidence(Version(d))), HttpStatusCode.Conflict);
         await Expect(await f.Staff.PostAsJsonAsync(route + "/complete", new { version = Version(d) }));
         await Expect(await f.Department.PostAsJsonAsync(route + "/accept-results", acceptance)); // Network retry after closing.
@@ -93,7 +94,7 @@ public sealed class ProcurementFulfillmentTests
     }
 
     [PostgreSqlFact]
-    public async Task Only_manager_can_close_rejected_results_as_failed_and_departments_see_only_their_own_requests()
+    public async Task Rejected_results_cannot_be_manually_closed_and_departments_see_only_their_own_requests()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
         var code = await Create(f, "SERVICE-REJECT"); var route = Root + "/" + code;
@@ -104,8 +105,10 @@ public sealed class ProcurementFulfillmentTests
         await Accept(f, code, false);
         var close = new { version = Version(await Detail(f, code)), failureReason = "Unit declined; manager records final unsuccessful outcome" };
         await Expect(await f.Staff.PostAsJsonAsync(route + "/complete", close), HttpStatusCode.Conflict);
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", close));
-        Assert.Equal("Failed", (await Detail(f, code)).GetProperty("result").GetString());
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", close), HttpStatusCode.Forbidden);
+        var rejected = await Detail(f, code);
+        Assert.Equal(JsonValueKind.Null, rejected.GetProperty("result").ValueKind);
+        Assert.Equal("InProgress", rejected.GetProperty("summary").GetProperty("status").GetString());
     }
 
     [PostgreSqlFact]

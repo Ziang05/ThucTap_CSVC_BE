@@ -33,6 +33,7 @@ public interface IMaterialStore
 }
 public interface IMaterialWorkflow
 {
+    Task<IReadOnlyList<ProcurementStockLine>> RequestStockAsync(ProcurementRequest request, Guid departmentId, CancellationToken ct);
     Task RequireServiceReconciledAsync(ServiceOrder order, IReadOnlyList<Guid> deviceIds, CancellationToken ct);
     Task ValidateServiceResultsAsync(ServiceOrder order, IReadOnlyList<ServiceOrderItem> items, CancellationToken ct);
     Task<IReadOnlyList<RequestDocumentDto>> RequestDocumentsAsync(ProcurementRequest request, CancellationToken ct);

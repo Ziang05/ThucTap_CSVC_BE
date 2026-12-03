@@ -77,9 +77,23 @@ public sealed class ProcurementTaskTests
         var code = await Create(f, "TASK-FLOW", false);
         var tasks = await Split(f, code);
         await SourceRequestAssignmentTests.Assign(f, tasks[0]);
+        var assigned = await Read(await f.Manager.GetAsync(Root + "?tasksOnly=true&assigned=true&pageSize=1"));
+        Assert.Equal(1, assigned.GetProperty("totalCount").GetInt32());
+        Assert.Equal(tasks[0], assigned.GetProperty("items")[0].GetProperty("displayCode").GetString());
+        var unassigned = await Read(await f.Manager.GetAsync(Root + "?tasksOnly=true&unassigned=true&pageSize=1"));
+        Assert.Equal(1, unassigned.GetProperty("totalCount").GetInt32());
+        Assert.Equal(tasks[1], unassigned.GetProperty("items")[0].GetProperty("displayCode").GetString());
         await SourceRequestAssignmentTests.Assign(f, tasks[1]);
         Assert.Equal(2, (await Read(await f.Staff.GetAsync(Root + "?tasksOnly=true"))).GetProperty("totalCount").GetInt32());
         await SourceRequestAssignmentTests.Assign(f, tasks[1], "TK_FOREIGN");
+        var filteredStaff = await Read(await f.Manager.GetAsync(Root + "?tasksOnly=true&assigneeAccountCode=%20tk_staff%20&pageSize=1"));
+        Assert.Equal(1, filteredStaff.GetProperty("totalCount").GetInt32());
+        Assert.Equal(tasks[0], Assert.Single(filteredStaff.GetProperty("items").EnumerateArray()).GetProperty("displayCode").GetString());
+        Assert.Equal(0, (await Read(await f.Staff.GetAsync(Root + "?tasksOnly=true&assigneeAccountCode=TK_FOREIGN"))).GetProperty("totalCount").GetInt32());
+        var options = await Read(await f.Manager.GetAsync(Root + "/task-assignees"));
+        Assert.Equal(2, options.GetArrayLength());
+        var personalOptions = await Read(await f.Staff.GetAsync(Root + "/task-assignees"));
+        Assert.Equal("TK_STAFF", Assert.Single(personalOptions.EnumerateArray()).GetProperty("accountCode").GetString());
         Assert.Equal(1, (await Read(await f.Staff.GetAsync(Root + "?tasksOnly=true"))).GetProperty("totalCount").GetInt32());
         await Expect(await f.Staff.GetAsync(Root + "/" + tasks[1]), HttpStatusCode.NotFound);
         await Expect(await f.ForeignStaff.GetAsync(Root + "/" + tasks[0]), HttpStatusCode.NotFound);
@@ -96,11 +110,155 @@ public sealed class ProcurementTaskTests
         Assert.Equal(1, parent.GetProperty("completedTasks").GetInt32());
         Assert.Equal("InProgress", parent.GetProperty("status").GetString());
         Assert.Empty((await Read(await f.Manager.GetAsync(Root + "/" + tasks[1]))).GetProperty("documents").EnumerateArray());
-        await Expect(await f.ForeignStaff.PostAsJsonAsync(Root + "/" + tasks[1] + "/complete", new { version = await Version(f, tasks[1]), failureReason = "Unable to fulfill" }));
-        var filtered = await Read(await f.Manager.GetAsync(Root + "?status=Completed"));
+        await Expect(await f.ForeignStaff.PostAsJsonAsync(Root + "/" + tasks[1] + "/complete", new { version = await Version(f, tasks[1]), failureReason = "Unable to fulfill" }), HttpStatusCode.Conflict);
+        var filtered = await Read(await f.Manager.GetAsync(Root + "?status=InProgress"));
         var completed = Assert.Single(filtered.GetProperty("items").EnumerateArray());
-        Assert.Equal(2, completed.GetProperty("completedTasks").GetInt32());
-        Assert.Equal("Completed", completed.GetProperty("status").GetString());
+        Assert.Equal(1, completed.GetProperty("completedTasks").GetInt32());
+        Assert.Equal("InProgress", completed.GetProperty("status").GetString());
+        await f.InDb(async db =>
+        {
+            (await db.Set<ProcurementRequest>().SingleAsync(r => r.DisplayCode == tasks[1])).Status = ProcurementRequestStatus.Cancelled;
+            await db.SaveChangesAsync();
+        });
+        var partlyCancelled = await Read(await f.Manager.GetAsync(Root + "/" + code));
+        Assert.Equal("InProgress", partlyCancelled.GetProperty("summary").GetProperty("status").GetString());
+        Assert.Empty((await Read(await f.Manager.GetAsync(Root + "?status=Completed"))).GetProperty("items").EnumerateArray());
+    }
+
+    [PostgreSqlFact]
+    public async Task Parent_detail_shows_every_task_beyond_list_page_size_and_preserves_personal_detail_access()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        var created = await Read(await f.Manager.PostAsJsonAsync(Root + "/simulated-events", new {
+            eventId = Guid.NewGuid(), externalCode = "MANY-TASKS", sourceVersion = 1, action = "Create",
+            request = new { requestType = "Purchase", title = "Many independent tasks", requestingDepartmentCode = "PB_TARGET", sourceStatus = "Submitted",
+                createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z",
+                lines = Enumerable.Range(1, 25).Select(i => new { sourceLineCode = $"L{i}", kind = "Equipment", description = $"Work {i}", quantity = 1, unit = "Cai", categoryCode = "CAT_ROLE" }) }
+        }));
+        var code = created.GetProperty("displayCode").GetString()!;
+        await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + code + "/split", new {
+            requestId = Guid.NewGuid(), version = await Version(f, code),
+            tasks = Enumerable.Range(1, 25).Select(i => new { title = $"Task {i:00}", sourceLineCodes = new[] { $"L{i}" } })
+        }));
+        var parent = await Read(await f.Manager.GetAsync(Root + "/" + code));
+        var allTasks = parent.GetProperty("tasks").EnumerateArray().ToArray();
+        Assert.Equal(25, allTasks.Length);
+        Assert.Equal(25, parent.GetProperty("summary").GetProperty("totalTasks").GetInt32());
+        var ownedCode = allTasks[0].GetProperty("displayCode").GetString()!;
+        await SourceRequestAssignmentTests.Assign(f, ownedCode);
+        foreach (var actor in new[] { f.Manager, f.Department, f.Staff })
+        {
+            var detail = await Read(await actor.GetAsync(Root + "/" + code));
+            var summaries = detail.GetProperty("tasks").EnumerateArray().ToArray();
+            Assert.Equal(25, summaries.Length);
+            Assert.Equal(actor == f.Staff ? 1 : 25, summaries.Count(t => t.GetProperty("canViewDetail").GetBoolean()));
+        }
+        var taskPage = await Read(await f.Manager.GetAsync(Root + "?tasksOnly=true&pageSize=20"));
+        Assert.Equal(25, taskPage.GetProperty("totalCount").GetInt32());
+        Assert.Equal(20, taskPage.GetProperty("items").GetArrayLength());
+        await Expect(await f.Staff.GetAsync(Root + "/" + allTasks[1].GetProperty("displayCode").GetString()), HttpStatusCode.NotFound);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Material_tasks_follow_receipt_and_issue_documents_without_manual_status_changes(int lineCount)
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        var created = await Read(await f.Manager.PostAsJsonAsync(Root + "/simulated-events", new {
+            eventId = Guid.NewGuid(), externalCode = "MATERIAL-AUTO", sourceVersion = 1, action = "Create",
+            request = new { requestType = "Purchase", title = "Material workflow", requestingDepartmentCode = "PB_TARGET", sourceStatus = "Submitted",
+                createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z",
+                lines = Enumerable.Range(1, lineCount).Select(i => new { sourceLineCode = $"M{i}", kind = "Material", description = $"Material {i}", quantity = 1, unit = "CAI" }) }
+        }));
+        var parentCode = created.GetProperty("displayCode").GetString()!;
+        await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + parentCode + "/split", new {
+            requestId = Guid.NewGuid(), version = await Version(f, parentCode),
+            tasks = new[] { new { title = "All materials", sourceLineCodes = Enumerable.Range(1, lineCount).Select(i => $"M{i}").ToArray() } }
+        }));
+        var parent = await Read(await f.Manager.GetAsync(Root + "/" + parentCode));
+        var code = parent.GetProperty("tasks")[0].GetProperty("displayCode").GetString()!;
+        await SourceRequestAssignmentTests.Assign(f, code);
+        await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/status", new { version = await Version(f, code), status = "InProgress" }), HttpStatusCode.Conflict);
+        await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + code + "/status", new { version = await Version(f, code), status = "InProgress" }), HttpStatusCode.Forbidden);
+        await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/complete", new { version = await Version(f, code), failureReason = "No manual shortcut" }), HttpStatusCode.Conflict);
+        const string materialRoot = "/api/v1/materials";
+        await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/units", new { code = "CAI", name = "Piece", decimalPlaces = 0 }));
+        foreach (var i in Enumerable.Range(1, lineCount))
+            await Read(await f.Staff.PostAsJsonAsync(materialRoot, new { code = $"VT-AUTO-{i}", name = $"Material {i}", unitCode = "CAI", kind = "Material" }));
+        async Task<JsonElement> Document(string kind) => await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/documents", new {
+            requestId = Guid.NewGuid(), kind, requestCode = code, reason = "Automatic request lifecycle",
+            lines = Enumerable.Range(1, lineCount).Select(i => new { materialCode = $"VT-AUTO-{i}", sourceLineCode = $"M{i}", quantity = 1, condition = "New" })
+        }));
+        async Task Post(JsonElement document) => await Expect(await f.Staff.PostAsJsonAsync(materialRoot + "/documents/" + document.GetProperty("summary").GetProperty("code").GetString() + "/post",
+            new { requestId = Guid.NewGuid(), version = document.GetProperty("summary").GetProperty("version").GetInt32() }));
+        async Task<string?> Status() => (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString();
+        await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/track-purchase", new { requestId = Guid.NewGuid(), version = await Version(f, code) }));
+        var receipt = await Document("Receipt");
+        Assert.Equal("TrackingPurchase", await Status());
+        await Post(receipt);
+        Assert.Equal("AwaitingHandover", await Status());
+        var issue = await Document("Issue");
+        await Post(issue);
+        Assert.Equal("AwaitingReceipt", await Status());
+        var issueRoute = materialRoot + "/documents/" + issue.GetProperty("summary").GetProperty("code").GetString();
+        var posted = await Read(await f.Department.GetAsync(issueRoute));
+        await Expect(await f.Department.PostAsJsonAsync(issueRoute + "/receive", new { requestId = Guid.NewGuid(), version = posted.GetProperty("summary").GetProperty("version").GetInt32() }));
+        Assert.Equal("Completed", await Status());
+        var completedParent = await Read(await f.Manager.GetAsync(Root + "/" + parentCode));
+        Assert.Equal("Completed", completedParent.GetProperty("summary").GetProperty("status").GetString());
+        Assert.Equal(1, completedParent.GetProperty("summary").GetProperty("completedTasks").GetInt32());
+    }
+
+    [PostgreSqlFact]
+    public async Task Material_stock_preserves_decimals_and_shared_balance_then_completes_only_after_recipient_confirmation()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        const string materialRoot = "/api/v1/materials";
+        await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/units", new { code = "MET", name = "Metre", decimalPlaces = 2 }));
+        await Read(await f.Staff.PostAsJsonAsync(materialRoot, new { code = "VT-CABLE", name = "Cable", unitCode = "MET", kind = "Material" }));
+        async Task<JsonElement> Document(string kind, string? requestCode, object[] lines) => await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/documents", new {
+            requestId = Guid.NewGuid(), kind, requestCode, reference = "Supplier delivery", reason = "Decimal material workflow", lines
+        }));
+        async Task Post(JsonElement doc) => await Expect(await f.Staff.PostAsJsonAsync(materialRoot + "/documents/" + doc.GetProperty("summary").GetProperty("code").GetString() + "/post",
+            new { requestId = Guid.NewGuid(), version = doc.GetProperty("summary").GetProperty("version").GetInt32() }));
+        await Post(await Document("Receipt", null, [new { materialCode = "VT-CABLE", quantity = 1.5m, condition = "New" }]));
+        var source = await Read(await f.Manager.PostAsJsonAsync(Root + "/simulated-events", new {
+            eventId = Guid.NewGuid(), externalCode = "MATERIAL-STOCK", sourceVersion = 1, action = "Create",
+            request = new { requestType = "Purchase", title = "Cable in two groups", requestingDepartmentCode = "PB_TARGET", sourceStatus = "Submitted",
+                createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z",
+                lines = Enumerable.Range(1, 2).Select(i => new { sourceLineCode = $"M{i}", kind = "Material", description = "Cable", quantity = 1.25m, unit = "MET" }) }
+        }));
+        var code = source.GetProperty("displayCode").GetString()!;
+        await SourceRequestAssignmentTests.Assign(f, code);
+        var stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
+        Assert.False(stock.GetProperty("canAllocate").GetBoolean());
+        var rows = stock.GetProperty("materialLines").EnumerateArray().ToArray();
+        Assert.All(rows, r => Assert.Equal("VT-CABLE", r.GetProperty("materialCode").GetString()));
+        Assert.All(rows, r => Assert.Equal(1.5m, r.GetProperty("stockQuantity").GetDecimal()));
+        Assert.Equal(1.25m, rows[0].GetProperty("availableQuantity").GetDecimal());
+        Assert.Equal(0.25m, rows[1].GetProperty("availableQuantity").GetDecimal());
+        Assert.Equal(1m, rows[1].GetProperty("missingQuantity").GetDecimal());
+        var receiptLines = new object[] { new { materialCode = "VT-CABLE", sourceLineCode = "M2", quantity = 1m, condition = "New" } };
+        await Expect(await f.Staff.PostAsJsonAsync(materialRoot + "/documents", new { requestId = Guid.NewGuid(), kind = "Receipt", requestCode = code,
+            reason = "Tracking required", lines = receiptLines }), HttpStatusCode.Conflict);
+        await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/track-purchase", new { requestId = Guid.NewGuid(), version = await Version(f, code) }));
+        await Post(await Document("Receipt", code, receiptLines));
+        stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
+        Assert.True(stock.GetProperty("canAllocate").GetBoolean());
+        var issue = await Document("Issue", code, Enumerable.Range(1, 2).Select(i => (object)new {
+            materialCode = "VT-CABLE", sourceLineCode = $"M{i}", quantity = 1.25m, condition = "New"
+        }).ToArray());
+        await Post(issue);
+        Assert.Equal("AwaitingReceipt", (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
+        var route = materialRoot + "/documents/" + issue.GetProperty("summary").GetProperty("code").GetString();
+        var detail = await Read(await f.Department.GetAsync(route));
+        Assert.True(detail.GetProperty("canReceive").GetBoolean());
+        var confirm = new { requestId = Guid.NewGuid(), version = detail.GetProperty("summary").GetProperty("version").GetInt32() };
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/receive", confirm), HttpStatusCode.Forbidden);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/receive", confirm), HttpStatusCode.Forbidden);
+        await Expect(await f.Department.PostAsJsonAsync(route + "/receive", confirm));
+        Assert.Equal("Completed", (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
     }
 
     [PostgreSqlFact]

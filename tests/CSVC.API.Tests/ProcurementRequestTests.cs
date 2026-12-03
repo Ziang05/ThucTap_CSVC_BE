@@ -180,8 +180,8 @@ public sealed class ProcurementRequestTests
         var material = (await Send(f, Event("PMMS-MATERIAL", lines: [Line(kind: "Material")]))).GetProperty("displayCode").GetString()!;
         await SourceRequestAssignmentTests.Assign(f, material);
         await Close(f, material, HttpStatusCode.Conflict);
-        await Close(f, material, failure: "Cannot supply requested materials");
-        Assert.Equal("Failed", (await Detail(f, material)).GetProperty("result").GetString());
+        await Close(f, material, HttpStatusCode.Conflict, failure: "Cannot supply requested materials");
+        Assert.Equal(JsonValueKind.Null, (await Detail(f, material)).GetProperty("result").ValueKind);
     }
 
     [PostgreSqlTheory]

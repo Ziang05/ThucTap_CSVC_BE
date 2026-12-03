@@ -1,12 +1,54 @@
 using CSVC.Core.Materials;
+using CSVC.Core.Common;
 using CSVC.Core.ProcurementRequests;
 using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.ProcurementRequests;
+using CSVC.UseCases.Abstractions.Persistence;
 
 namespace CSVC.UseCases.Materials;
 
-public sealed class MaterialWorkflow(IMaterialStore store) : IMaterialWorkflow
+public sealed class MaterialWorkflow(IMaterialStore store, IRepository<MaterialItem> materials, IRepository<MaterialUnit> units,
+    IRepository<MaterialLocation> locations, IRepository<MaterialWarehouse> warehouses) : IMaterialWorkflow
 {
+    public async Task<IReadOnlyList<ProcurementStockLine>> RequestStockAsync(ProcurementRequest request, Guid departmentId, CancellationToken ct)
+    {
+        var suffix = departmentId.ToString("N")[..30].ToUpperInvariant();
+        var warehouse = await warehouses.FirstOrDefaultAsync(w => w.Code == "KQ" + suffix && w.DepartmentId == departmentId && w.Status == EntityStatus.Active, ct);
+        var location = warehouse is null ? null : await locations.FirstOrDefaultAsync(l => l.Code == "VQ" + suffix && l.WarehouseId == warehouse.Id && l.Status == EntityStatus.Active, ct);
+        var catalog = await materials.FindAsync(m => m.Status == EntityStatus.Active, ct);
+        var unitCatalog = (await units.FindAsync(u => u.Status == EntityStatus.Active, ct)).ToDictionary(u => u.Id);
+        var received = (await store.RequestDocumentsAsync(request.Id, ct))
+            .Where(d => d.Kind == MaterialDocumentKind.Receipt && d.Status == MaterialDocumentStatus.Completed)
+            .SelectMany(d => d.Lines).ToLookup(l => l.SourceLineCode);
+        var stock = new Dictionary<Guid, decimal>();
+        var remaining = new Dictionary<Guid, decimal>();
+        var result = new List<ProcurementStockLine>();
+        foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Material).OrderBy(l => l.SourceLineCode, StringComparer.Ordinal))
+        {
+            var receivedIds = received[line.SourceLineCode].Select(l => l.MaterialId).Distinct().ToArray();
+            var candidates = catalog.Where(m => unitCatalog.TryGetValue(m.UnitId, out var unit)
+                && (string.Equals(line.Unit, unit.Code, StringComparison.OrdinalIgnoreCase) || string.Equals(line.Unit, unit.Name, StringComparison.OrdinalIgnoreCase))
+                && (receivedIds.Length > 0 ? receivedIds.Contains(m.Id)
+                    : string.Equals(m.Code, line.Description, StringComparison.OrdinalIgnoreCase) || string.Equals(m.Name, line.Description, StringComparison.OrdinalIgnoreCase))).ToArray();
+            var item = candidates.Length == 1 ? candidates[0] : null;
+            var available = 0m;
+            if (item is not null && location is not null)
+            {
+                if (!stock.TryGetValue(item.Id, out var stockQuantity))
+                {
+                    stockQuantity = (await store.BalanceAsync(item.Id, location.Id, ct))?.Quantity ?? 0;
+                    stock[item.Id] = stockQuantity;
+                }
+                if (!remaining.TryGetValue(item.Id, out var quantity))
+                    quantity = stockQuantity;
+                available = Math.Clamp(quantity, 0, line.Quantity);
+                remaining[item.Id] = quantity - available;
+            }
+            result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, line.Quantity, available, line.Quantity - available)
+                { MaterialCode = item?.Code, StockQuantity = item is null ? 0 : stock.GetValueOrDefault(item.Id) });
+        }
+        return result;
+    }
     public async Task RequireServiceReconciledAsync(ServiceOrder order, IReadOnlyList<Guid> deviceIds, CancellationToken ct)
         => await ReconcileAsync(order.Id, deviceIds, ct);
     private async Task ReconcileAsync(Guid serviceId, IReadOnlyList<Guid>? deviceIds, CancellationToken ct)
