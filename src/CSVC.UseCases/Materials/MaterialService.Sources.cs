@@ -1,7 +1,5 @@
 using CSVC.Core.Materials;
 using CSVC.Core.ProcurementRequests;
-using CSVC.UseCases.DeviceTransfers.DTOs;
-using CSVC.UseCases.Devices.DTOs;
 
 namespace CSVC.UseCases.Materials;
 
@@ -19,12 +17,16 @@ public sealed partial class MaterialService
         if (request.Lines.Any(l => l.Kind == ProcurementLineKind.Service)) throw MaterialErrors.Invalid("Standalone services need their own fulfillment evidence.");
         var requested = request.Lines.Where(l => l.Kind == ProcurementLineKind.Material).ToArray();
         if (requested.Length == 0) throw MaterialErrors.Invalid("The source request has no material lines.");
+        var stock = await procurement.StockAsync(request, ct);
         foreach (var line in doc.Lines)
         {
             var source = requested.SingleOrDefault(l => l.SourceLineCode == Code(line.SourceLineCode)) ?? throw MaterialErrors.Invalid("Link each material to a material source line.");
             if (!string.Equals(source.Unit.Trim(), line.UnitCodeSnapshot, StringComparison.OrdinalIgnoreCase) && !string.Equals(source.Unit.Trim(), line.UnitNameSnapshot, StringComparison.OrdinalIgnoreCase))
                 throw MaterialErrors.Invalid("Source and inventory units must match; convert or correct the source unit explicitly.");
             line.SourceLineCode = source.SourceLineCode;
+            var catalog = stock.MaterialLines.Single(l => l.SourceLineCode == source.SourceLineCode);
+            if (!catalog.CatalogMissing && catalog.MaterialCode != line.MaterialCodeSnapshot)
+                throw MaterialErrors.Invalid("The selected material differs from the resolved source catalog.");
         }
         var existing = (await store.RequestDocumentsAsync(requestId, ct)).Where(d => d.Id != doc.Id && d.Status is not (MaterialDocumentStatus.Cancelled or MaterialDocumentStatus.Rejected)).ToArray();
         var receipts = existing.Where(d => d.Kind == MaterialDocumentKind.Receipt).ToArray();
@@ -43,13 +45,14 @@ public sealed partial class MaterialService
         }
         if (doc.Kind == MaterialDocumentKind.Issue)
         {
+            if (stock.Lines.Concat(stock.MaterialLines).Any(l => l.CatalogMissing))
+                throw MaterialErrors.Conflict("SOURCE_CATALOG_REQUIRED", "Resolve every catalog before allocating the request.");
+            if (!stock.CanAllocate) throw MaterialErrors.Conflict("MATERIAL_INSUFFICIENT_STOCK", "The warehouse must fulfill the entire request before allocation.");
             var target = await uow.Departments.FirstOrDefaultAsync(d => d.Code == request.RequestingDepartmentCode, ct) ?? throw MaterialErrors.Missing();
             if (doc.TargetDepartmentId is not null && doc.TargetDepartmentId != target.Id) throw MaterialErrors.Invalid("Material issue must serve the requesting department.");
             doc.TargetDepartmentId = target.Id;
             if (receipts.Any(r => r.Status != MaterialDocumentStatus.Completed))
                 throw MaterialErrors.Conflict("SOURCE_RECEIPT_NOT_COMPLETED", "Receive materials into QTTB before allocation.");
-            if (!request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment) && receipts.Length == 0 && request.Status == ProcurementRequestStatus.TrackingPurchase)
-                throw MaterialErrors.Conflict("SOURCE_RECEIPT_NOT_COMPLETED", "Receive the tracked purchase into QTTB before allocation.");
             foreach (var group in receipts.SelectMany(r => r.Lines).GroupBy(l => (l.SourceLineCode, l.MaterialId)))
                 if (doc.Lines.Where(l => l.SourceLineCode == group.Key.SourceLineCode && l.MaterialId == group.Key.MaterialId).Sum(l => l.Quantity) < group.Sum(l => l.Quantity))
                     throw MaterialErrors.Invalid("Allocate every material received for the source request.");
@@ -62,36 +65,13 @@ public sealed partial class MaterialService
         }
         else if (existing.Any(d => d.Kind == MaterialDocumentKind.Issue)) throw MaterialErrors.Invalid("Prepare incoming materials before creating the issue.");
     }
-    private async Task CompleteCombinedDeliveryAsync(MaterialDocument doc, MaterialAction input, MaterialActor actor, CancellationToken ct)
+    private async Task ValidateMaterialReceiptAsync(MaterialDocument doc, MaterialAction input, CancellationToken ct)
     {
-        var requestId = doc.ProcurementRequestId!.Value;
-        var record = (await requestRecords.GetByIdAsync(requestId, ct))!;
+        var record = (await requestRecords.GetByIdAsync(doc.ProcurementRequestId!.Value, ct))!;
         var request = (await requests.GetAsync(record.DisplayCode, false, ct))!;
-        if (request.RequiresReview || request.MappingIssue is not null || request.Status is ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) throw MaterialErrors.Invalid("The source request is not ready for handover.");
-        var detail = await DetailAsync(doc, actor, ct);
-        if (detail.EquipmentRequirements.Count == 0)
-        {
-            if (input.Devices.Count > 0) throw MaterialErrors.Invalid("No equipment belongs to this material delivery.");
-            return;
-        }
-        if (input.Devices.Count == 0 || input.Devices.Select(d => Code(d.DeviceCode)).Distinct().Count() != input.Devices.Count) throw MaterialErrors.Invalid("Confirm every equipment item in this combined delivery exactly once.");
-        deliveryScope.RequestId = requestId;
-        try
-        {
-            if (detail.CombinedInternalUse)
-            {
-                var responsible = doc.TargetResponsibleAccountId is { } id ? (await uow.Accounts.GetByIdAsync(id, ct))!.AccountCode : actor.AccountCode;
-                await deviceService.PutIntoUseBatchAsync(new PutDeviceIntoUseBatchRequest { SourceRequestCode = request.DisplayCode,
-                    Items = input.Devices.Select(d => new PutDeviceIntoUseItem { DeviceCode = d.DeviceCode, SourceLineCode = d.SourceLineCode ?? "", ResponsibleAccountCode = responsible, Notes = d.Note }).ToList() }, ct);
-            }
-            else
-            {
-                if (detail.CombinedTransferCode is null) throw MaterialErrors.Conflict("SOURCE_REQUEST_INCOMPLETE", "Prepare and approve the equipment allocation before confirming this delivery.");
-                var transfer = (await uow.DeviceTransfers.FirstOrDefaultAsync(t => t.TransferCode == detail.CombinedTransferCode, ct))!;
-                await transferService.HandoverCompleteAsync(transfer.TransferCode, new TransferHandoverRequest { Version = transfer.Version,
-                    Items = input.Devices.Select(d => new TransferHandoverItemRequest { DeviceCode = d.DeviceCode, Condition = d.Condition, Note = d.Note }).ToList() }, ct);
-            }
-        }
-        finally { deliveryScope.RequestId = null; }
+        if (request.RequiresReview || request.MappingIssue is not null || request.Status is ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled)
+            throw MaterialErrors.Invalid("The source request is not ready for handover.");
+        if (input.Devices.Count > 0)
+            throw MaterialErrors.Invalid("Confirm equipment separately from the equipment allocation. This operation only receives materials.");
     }
 }

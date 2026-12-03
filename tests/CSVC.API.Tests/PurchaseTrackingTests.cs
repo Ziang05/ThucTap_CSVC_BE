@@ -37,7 +37,7 @@ public sealed class PurchaseTrackingTests
             items = items.Select(item => new { sourceLineCode = item.Line, deviceCode = item.Device }) };
 
     [PostgreSqlFact]
-    public async Task Stock_does_not_double_count_categories_or_unrestricted_lines()
+    public async Task Stock_does_not_double_count_categories_or_treat_unknown_catalogs_as_unrestricted_stock()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
         var code = await Create(f, ("L1", 1, "CAT_ROLE"), ("L2", 2, "CAT_ROLE"));
@@ -52,7 +52,8 @@ public sealed class PurchaseTrackingTests
         var unrestricted = await Create(f, ("ANY", 1, null), ("SPECIFIC", 2, "CAT_ROLE"));
         stock = await Read(await f.Staff.GetAsync(Root + "/" + unrestricted + "/stock"));
         Assert.False(stock.GetProperty("canAllocate").GetBoolean());
-        Assert.Equal(2, stock.GetProperty("lines")[0].GetProperty("stockQuantity").GetInt32());
+        Assert.Equal(0, stock.GetProperty("lines")[0].GetProperty("stockQuantity").GetInt32());
+        Assert.True(stock.GetProperty("lines")[0].GetProperty("catalogMissing").GetBoolean());
         Assert.Equal(1, stock.GetProperty("lines")[0].GetProperty("missingQuantity").GetInt32());
         await Expect(await f.Department.GetAsync(Root + "/" + code + "/stock"), HttpStatusCode.Forbidden);
         await Expect(await f.ForeignStaff.GetAsync(Root + "/" + code + "/stock"), HttpStatusCode.Forbidden);
@@ -166,6 +167,50 @@ public sealed class PurchaseTrackingTests
         var finished = await Read(await f.Staff.GetAsync(Root + "/" + code));
         Assert.Equal("Completed", finished.GetProperty("summary").GetProperty("status").GetString());
         Assert.Equal("Success", finished.GetProperty("result").GetString());
+    }
+
+    [PostgreSqlFact]
+    public async Task Partial_receipts_keep_tracking_until_stock_is_sufficient_then_allocate_every_delivery()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
+        var code = await Create(f, ("L1", 5, "CAT_ROLE"));
+        await Track(f, code);
+        await Read(await f.Manager.PostAsJsonAsync("/api/v1/suppliers", new { displayCode = "BATCH_SUPPLIER", name = "Supplier" }), HttpStatusCode.Created);
+        Task<HttpResponseMessage> Receipt(int batch, int quantity) => f.Staff.PostAsJsonAsync("/api/v1/device-receipts", new {
+            sourceRequestCode = code, supplierCode = "BATCH_SUPPLIER", requestingDepartmentCode = "PB_TARGET",
+            deliveryDate = "2026-10-21", deliveryBatch = batch.ToString(),
+            items = Enumerable.Range(1, quantity).Select(i => new { sourceLineCode = "L1", deviceCode = $"BATCH-{batch}-{i}", categoryCode = "CAT_ROLE", name = "Purchased device" })
+        });
+        async Task Complete(JsonElement receipt)
+        {
+            var route = "/api/v1/device-receipts/" + receipt.GetProperty("receiptCode").GetString();
+            await Expect(await f.Manager.PostAsync(route + "/approve", null));
+            await Expect(await f.Staff.PostAsync(route + "/complete", null));
+        }
+        async Task<string?> Status() => (await Read(await f.Staff.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString();
+        var first = await Read(await Receipt(1, 1), HttpStatusCode.Created);
+        await Expect(await Receipt(99, 1), HttpStatusCode.Conflict);
+        await Complete(first);
+        Assert.Equal("TrackingPurchase", await Status());
+        var stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
+        Assert.False(stock.GetProperty("canAllocate").GetBoolean());
+        Assert.Equal(2, stock.GetProperty("lines")[0].GetProperty("missingQuantity").GetInt32());
+        await Expect(await f.Staff.PostAsJsonAsync("/api/v1/device-transfers", Allocation(code, ("L1", "TB-ROLE-001"), ("L1", "TB-ROLE-002"), ("L1", "BATCH-1-1"))), HttpStatusCode.BadRequest);
+        await Expect(await Receipt(3, 5), HttpStatusCode.BadRequest);
+        var second = await Read(await Receipt(2, 2), HttpStatusCode.Created);
+        Assert.Equal("TrackingPurchase", await Status());
+        await Complete(second);
+        Assert.Equal("AwaitingHandover", await Status());
+        Assert.True((await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"))).GetProperty("canAllocate").GetBoolean());
+        var devices = new[] { "TB-ROLE-001", "TB-ROLE-002", "BATCH-1-1", "BATCH-2-1", "BATCH-2-2" };
+        await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-transfers", Allocation(code, devices.Select(device => ("L1", device)).ToArray())), HttpStatusCode.Created);
+        await Expect(await f.Department.PostAsJsonAsync(Root + "/" + code + "/receive", new {
+            requestId = Guid.NewGuid(), version = await SourceRequestAssignmentTests.Version(f, code), receivedInFull = true,
+            items = devices.Select(deviceCode => new { deviceCode, condition = "Good" })
+        }));
+        Assert.Equal("Completed", await Status());
+        var detail = await Read(await f.Staff.GetAsync(Root + "/" + code));
+        Assert.Equal(2, detail.GetProperty("documents").EnumerateArray().Count(d => d.GetProperty("kind").GetString() == "Receipt"));
     }
 
     [PostgreSqlFact]

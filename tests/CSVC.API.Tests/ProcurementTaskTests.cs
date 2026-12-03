@@ -40,6 +40,57 @@ public sealed class ProcurementTaskTests
     }
 
     [PostgreSqlFact]
+    public async Task Missing_purchase_catalogs_allow_split_and_tracking_then_use_catalogs_created_before_the_first_receipt()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
+        var created = await Read(await f.Manager.PostAsJsonAsync(Root + "/simulated-events", new {
+            eventId = Guid.NewGuid(), externalCode = "DEFER-CATALOG", sourceVersion = 1, action = "Create",
+            request = new { requestType = "Purchase", title = "New equipment and supplies", requestingDepartmentCode = "PB_TARGET", sourceStatus = "Submitted",
+                createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z", lines = new[] {
+                    new { sourceLineCode = "E1", kind = "Equipment", description = "New printer type", quantity = 1, unit = "CAI", categoryCode = "EXTERNAL-PRINTER" },
+                    new { sourceLineCode = "M1", kind = "Material", description = "New paper type", quantity = 1, unit = "CAI", categoryCode = "EXTERNAL-PAPER" }
+                } }
+        }));
+        Assert.Equal("Applied", created.GetProperty("outcome").GetString());
+        var parentCode = created.GetProperty("displayCode").GetString()!;
+        await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + parentCode + "/split", new {
+            requestId = Guid.NewGuid(), version = await Version(f, parentCode),
+            tasks = new[] { new { title = "New printer and paper", sourceLineCodes = new[] { "E1", "M1" } } }
+        }));
+        var parent = await Read(await f.Manager.GetAsync(Root + "/" + parentCode));
+        var code = parent.GetProperty("tasks")[0].GetProperty("displayCode").GetString()!;
+        await SourceRequestAssignmentTests.Assign(f, code);
+        var stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
+        Assert.True(stock.GetProperty("lines")[0].GetProperty("catalogMissing").GetBoolean());
+        Assert.True(stock.GetProperty("materialLines")[0].GetProperty("catalogMissing").GetBoolean());
+        Assert.False(stock.GetProperty("canAllocate").GetBoolean());
+        await PurchaseTrackingTests.Track(f, code);
+        await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-categories", new { displayCode = "NEW-PRINTER", name = "New printer type (edited)" }), HttpStatusCode.Created);
+        await Read(await f.Staff.PostAsJsonAsync("/api/v1/suppliers", new { displayCode = "NEW-SUPPLIER", name = "Supplier" }), HttpStatusCode.Created);
+        var receipt = await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-receipts", new {
+            sourceRequestCode = code, supplierCode = "NEW-SUPPLIER", requestingDepartmentCode = "PB_TARGET", deliveryDate = "2026-10-21", deliveryBatch = "1",
+            items = new[] { new { sourceLineCode = "E1", deviceCode = "NEW-PRINTER-1", categoryCode = "NEW-PRINTER", name = "Printer" } }
+        }), HttpStatusCode.Created);
+        var receiptRoute = "/api/v1/device-receipts/" + receipt.GetProperty("receiptCode").GetString();
+        await Expect(await f.Manager.PostAsync(receiptRoute + "/approve", null));
+        await Expect(await f.Staff.PostAsync(receiptRoute + "/complete", null));
+        Assert.Equal("TrackingPurchase", (await Read(await f.Staff.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
+        const string materials = "/api/v1/materials";
+        await Read(await f.Staff.PostAsJsonAsync(materials + "/units", new { code = "CAI", name = "Piece", decimalPlaces = 0 }));
+        await Read(await f.Staff.PostAsJsonAsync(materials, new { code = "NEW-PAPER", name = "New paper type (edited)", unitCode = "CAI", kind = "Material" }));
+        var materialReceipt = await Read(await f.Staff.PostAsJsonAsync(materials + "/documents", new {
+            requestId = Guid.NewGuid(), kind = "Receipt", requestCode = code, reason = "New material arrival",
+            lines = new[] { new { sourceLineCode = "M1", materialCode = "NEW-PAPER", quantity = 1, condition = "New" } }
+        }));
+        await Expect(await f.Staff.PostAsJsonAsync(materials + "/documents/" + materialReceipt.GetProperty("summary").GetProperty("code").GetString() + "/post",
+            new { requestId = Guid.NewGuid(), version = materialReceipt.GetProperty("summary").GetProperty("version").GetInt32() }));
+        var task = await Read(await f.Staff.GetAsync(Root + "/" + code));
+        Assert.Equal("AwaitingHandover", task.GetProperty("summary").GetProperty("status").GetString());
+        Assert.Equal("NEW-PRINTER", task.GetProperty("lines")[0].GetProperty("categoryCode").GetString());
+        Assert.False(task.GetProperty("lines")[0].GetProperty("catalogMissing").GetBoolean());
+    }
+
+    [PostgreSqlFact]
     public async Task Split_requires_complete_disjoint_scope_and_supports_multiple_kinds_in_one_task()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
@@ -239,11 +290,17 @@ public sealed class ProcurementTaskTests
         Assert.Equal(1.25m, rows[0].GetProperty("availableQuantity").GetDecimal());
         Assert.Equal(0.25m, rows[1].GetProperty("availableQuantity").GetDecimal());
         Assert.Equal(1m, rows[1].GetProperty("missingQuantity").GetDecimal());
-        var receiptLines = new object[] { new { materialCode = "VT-CABLE", sourceLineCode = "M2", quantity = 1m, condition = "New" } };
+        var receiptLines = new object[] { new { materialCode = "VT-CABLE", sourceLineCode = "M2", quantity = 0.4m, condition = "New" } };
         await Expect(await f.Staff.PostAsJsonAsync(materialRoot + "/documents", new { requestId = Guid.NewGuid(), kind = "Receipt", requestCode = code,
             reason = "Tracking required", lines = receiptLines }), HttpStatusCode.Conflict);
         await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/track-purchase", new { requestId = Guid.NewGuid(), version = await Version(f, code) }));
         await Post(await Document("Receipt", code, receiptLines));
+        Assert.Equal("TrackingPurchase", (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
+        stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
+        Assert.False(stock.GetProperty("canAllocate").GetBoolean());
+        Assert.Equal(0.6m, stock.GetProperty("materialLines")[1].GetProperty("missingQuantity").GetDecimal());
+        await Post(await Document("Receipt", code, [new { materialCode = "VT-CABLE", sourceLineCode = "M2", quantity = 0.6m, condition = "New" }]));
+        Assert.Equal("AwaitingHandover", (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
         stock = await Read(await f.Staff.GetAsync(Root + "/" + code + "/stock"));
         Assert.True(stock.GetProperty("canAllocate").GetBoolean());
         var issue = await Document("Issue", code, Enumerable.Range(1, 2).Select(i => (object)new {
@@ -261,8 +318,12 @@ public sealed class ProcurementTaskTests
         Assert.Equal("Completed", (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
     }
 
-    [PostgreSqlFact]
-    public async Task Mixed_task_receives_equipment_and_materials_together_without_completing_other_tasks()
+    [PostgreSqlTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Mixed_task_receives_each_branch_independently_without_completing_other_tasks(bool equipmentFirst, bool equipmentDocumentFirst)
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
         var parent = await Create(f, "TASK-MIXED-DELIVERY", true);
@@ -271,19 +332,73 @@ public sealed class ProcurementTaskTests
         const string materialRoot = "/api/v1/materials";
         await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/units", new { code = "CAI", name = "Cai", decimalPlaces = 0 }));
         await Read(await f.Staff.PostAsJsonAsync(materialRoot, new { code = "VT-TASK", name = "Task material", unitCode = "CAI", kind = "Material" }));
+        await Read(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/catalogs", new { requestId = Guid.NewGuid(), version = await Version(f, code),
+            lines = new[] { new { sourceLineCode = "L2", materialCode = "VT-TASK" } } }));
         var stock = await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/documents", new { requestId = Guid.NewGuid(), kind = "Receipt", reason = "Stock", reference = "Supplier delivery",
             lines = new[] { new { materialCode = "VT-TASK", quantity = 5, condition = "New" } } }));
         await Expect(await f.Staff.PostAsJsonAsync(materialRoot + "/documents/" + stock.GetProperty("summary").GetProperty("code").GetString() + "/post",
             new { requestId = Guid.NewGuid(), version = stock.GetProperty("summary").GetProperty("version").GetInt32() }));
+        var taskRoute = Root + "/" + code;
+        async Task AssertTaskStatus(string expected) => Assert.Equal(expected,
+            (await Read(await f.Department.GetAsync(taskRoute))).GetProperty("summary").GetProperty("status").GetString());
+        async Task CreateEquipmentAllocation() => await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-transfers", new {
+            sourceRequestCode = code, sourceDepartmentCode = "PB_TEST", targetDepartmentCode = "PB_TARGET",
+            targetResponsibleAccountCode = "TK_DEPARTMENT", reason = "Mixed task delivery",
+            items = new[] { new { sourceLineCode = "L1", deviceCode = "TB-ROLE-001" } }
+        }), HttpStatusCode.Created);
+        if (equipmentDocumentFirst)
+        {
+            await CreateEquipmentAllocation();
+            await AssertTaskStatus("AwaitingHandover");
+        }
         var issue = await Read(await f.Staff.PostAsJsonAsync(materialRoot + "/documents", new { requestId = Guid.NewGuid(), kind = "Issue", reason = "Task material handover", requestCode = code,
             lines = new[] { new { materialCode = "VT-TASK", quantity = 1, condition = "New", sourceLineCode = "L2" } } }));
         var issueRoute = materialRoot + "/documents/" + issue.GetProperty("summary").GetProperty("code").GetString();
+        await AssertTaskStatus("AwaitingHandover");
+        var beforePosting = await Read(await f.Department.GetAsync(taskRoute));
+        Assert.False(beforePosting.GetProperty("canConfirmMaterialReceipt").GetBoolean());
+        Assert.False((await Read(await f.Department.GetAsync(issueRoute))).GetProperty("canReceive").GetBoolean());
         await Expect(await f.Staff.PostAsJsonAsync(issueRoute + "/post", new { requestId = Guid.NewGuid(), version = issue.GetProperty("summary").GetProperty("version").GetInt32() }));
-        await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-transfers", new { sourceRequestCode = code, sourceDepartmentCode = "PB_TEST", targetDepartmentCode = "PB_TARGET",
-            targetResponsibleAccountCode = "TK_DEPARTMENT", reason = "Mixed task delivery", items = new[] { new { sourceLineCode = "L1", deviceCode = "TB-ROLE-001" } } }), HttpStatusCode.Created);
-        var currentIssue = await Read(await f.Department.GetAsync(issueRoute));
-        await Expect(await f.Department.PostAsJsonAsync(issueRoute + "/receive", new { requestId = Guid.NewGuid(), version = currentIssue.GetProperty("summary").GetProperty("version").GetInt32(),
-            devices = new[] { new { deviceCode = "TB-ROLE-001", condition = "Good" } } }));
+        await AssertTaskStatus(equipmentDocumentFirst ? "AwaitingReceipt" : "AwaitingHandover");
+        if (!equipmentDocumentFirst) await CreateEquipmentAllocation();
+        await AssertTaskStatus("AwaitingReceipt");
+        async Task ReceiveEquipment()
+        {
+            var current = await Read(await f.Department.GetAsync(taskRoute));
+            var body = new { requestId = Guid.NewGuid(), version = current.GetProperty("summary").GetProperty("version").GetInt32(),
+                receivedInFull = true, items = new[] { new { deviceCode = "TB-ROLE-001", condition = "Good" } } };
+            await Expect(await f.Manager.PostAsJsonAsync(taskRoute + "/receive", body), HttpStatusCode.Forbidden);
+            await Expect(await f.Staff.PostAsJsonAsync(taskRoute + "/receive", body), HttpStatusCode.Forbidden);
+            await Expect(await f.Department.PostAsJsonAsync(taskRoute + "/receive", body));
+            await Expect(await f.Department.PostAsJsonAsync(taskRoute + "/receive", body));
+        }
+        async Task ReceiveMaterials()
+        {
+            var currentIssue = await Read(await f.Department.GetAsync(issueRoute));
+            Assert.True(currentIssue.GetProperty("canReceive").GetBoolean());
+            var body = new { requestId = Guid.NewGuid(), version = currentIssue.GetProperty("summary").GetProperty("version").GetInt32() };
+            await Expect(await f.Manager.PostAsJsonAsync(issueRoute + "/receive", body), HttpStatusCode.Forbidden);
+            await Expect(await f.Staff.PostAsJsonAsync(issueRoute + "/receive", body), HttpStatusCode.Forbidden);
+            await Expect(await f.Department.PostAsJsonAsync(issueRoute + "/receive", body));
+            await Expect(await f.Department.PostAsJsonAsync(issueRoute + "/receive", body));
+        }
+        var ready = await Read(await f.Department.GetAsync(taskRoute));
+        Assert.True(ready.GetProperty("canConfirmReceipt").GetBoolean());
+        Assert.True(ready.GetProperty("canConfirmMaterialReceipt").GetBoolean());
+        var staff = await Read(await f.Staff.GetAsync(taskRoute));
+        Assert.False(staff.GetProperty("canConfirmReceipt").GetBoolean());
+        Assert.False(staff.GetProperty("canConfirmMaterialReceipt").GetBoolean());
+        if (equipmentFirst) await ReceiveEquipment(); else await ReceiveMaterials();
+        var partial = await Read(await f.Department.GetAsync(taskRoute));
+        Assert.Equal("AwaitingReceipt", partial.GetProperty("summary").GetProperty("status").GetString());
+        Assert.Equal(!equipmentFirst, partial.GetProperty("canConfirmReceipt").GetBoolean());
+        Assert.Equal(equipmentFirst, partial.GetProperty("canConfirmMaterialReceipt").GetBoolean());
+        Assert.Equal("Completed", partial.GetProperty("documents").EnumerateArray().Single(d => d.GetProperty("kind").GetString() == (equipmentFirst ? "Allocation" : "MaterialIssue")).GetProperty("status").GetString());
+        Assert.Equal(0, (await Read(await f.Manager.GetAsync(Root + "/" + parent))).GetProperty("summary").GetProperty("completedTasks").GetInt32());
+        if (equipmentFirst) await ReceiveMaterials(); else await ReceiveEquipment();
+        var completed = await Read(await f.Department.GetAsync(taskRoute));
+        Assert.False(completed.GetProperty("canConfirmReceipt").GetBoolean());
+        Assert.False(completed.GetProperty("canConfirmMaterialReceipt").GetBoolean());
         Assert.Equal("Completed", (await Read(await f.Manager.GetAsync(Root + "/" + code))).GetProperty("summary").GetProperty("status").GetString());
         var progress = (await Read(await f.Manager.GetAsync(Root + "/" + parent))).GetProperty("summary");
         Assert.Equal(1, progress.GetProperty("completedTasks").GetInt32());

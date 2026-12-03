@@ -38,6 +38,54 @@ public sealed class MaterialInventoryTests
     private static Task<string> Manual(EquipmentStaffWorkflowTests.Fixture f) => Task.FromResult("");
 
     [PostgreSqlFact]
+    public async Task Receipt_reference_is_optional_and_post_shortcuts_follow_actor_and_document_state()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        var location = await Catalog(f);
+        var receipt = await Json(await f.Staff.PostAsJsonAsync(Root + "/documents", new {
+            requestId = Guid.NewGuid(), kind = "Receipt", reason = "Receipt without optional reference", lines = new[] { Line(location, 2) }
+        }));
+        var code = Code(receipt);
+        Assert.Equal(JsonValueKind.Null, receipt.GetProperty("reference").ValueKind);
+        Assert.True(receipt.GetProperty("summary").GetProperty("canPost").GetBoolean());
+        var staffList = await Json(await f.Staff.GetAsync(Root + "/documents"));
+        Assert.True(Assert.Single(staffList.GetProperty("items").EnumerateArray()).GetProperty("canPost").GetBoolean());
+        var managerList = await Json(await f.Manager.GetAsync(Root + "/documents"));
+        Assert.False(Assert.Single(managerList.GetProperty("items").EnumerateArray()).GetProperty("canPost").GetBoolean());
+        await Act(f, code, "post");
+        var posted = await Get(f, code);
+        Assert.Equal("Completed", posted.GetProperty("summary").GetProperty("status").GetString());
+        Assert.False(posted.GetProperty("summary").GetProperty("canPost").GetBoolean());
+        await f.InDb(async db => Assert.Equal(2, await db.Set<MaterialBalance>().SumAsync(b => b.Quantity)));
+    }
+
+    [PostgreSqlFact]
+    public async Task Source_document_post_shortcuts_follow_the_current_assignee()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        await f.InDb(async db => {
+            var account = await db.Accounts.SingleAsync(a => a.AccountCode == "TK_FOREIGN");
+            (await db.UserProfiles.SingleAsync(p => p.Id == account.UserProfileId)).DepartmentId = (await db.Departments.SingleAsync(d => d.Code == "PB_TEST")).Id;
+            await db.SaveChangesAsync();
+        });
+        var location = await Catalog(f);
+        var source = await Source(f);
+        await PurchaseTrackingTests.Track(f, source);
+        var receipt = await Json(await f.Staff.PostAsJsonAsync(Root + "/documents", new {
+            requestId = Guid.NewGuid(), kind = "Receipt", reason = "Source receipt", requestCode = source,
+            lines = new[] { new { materialCode = "VT1", locationCode = location, sourceLineCode = "M1", quantity = 3, condition = "New" } }
+        }));
+        Assert.True(receipt.GetProperty("summary").GetProperty("canPost").GetBoolean());
+        var otherList = await Json(await f.ForeignStaff.GetAsync(Root + "/documents"));
+        Assert.False(Assert.Single(otherList.GetProperty("items").EnumerateArray()).GetProperty("canPost").GetBoolean());
+        await SourceRequestAssignmentTests.Assign(f, source, "TK_FOREIGN");
+        var previousOwner = await Json(await f.Staff.GetAsync(Root + "/documents"));
+        Assert.False(Assert.Single(previousOwner.GetProperty("items").EnumerateArray()).GetProperty("canPost").GetBoolean());
+        var newOwner = await Json(await f.ForeignStaff.GetAsync(Root + "/documents"));
+        Assert.True(Assert.Single(newOwner.GetProperty("items").EnumerateArray()).GetProperty("canPost").GetBoolean());
+    }
+
+    [PostgreSqlFact]
     public async Task Material_receipt_accepts_the_existing_supplier_catalog_code_limit()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
@@ -239,11 +287,11 @@ public sealed class MaterialInventoryTests
         await f.InDb(async db => { Assert.Equal(5, await db.Set<MaterialBalance>().SumAsync(b => b.Quantity)); Assert.Equal(3, await db.Set<MaterialLedgerEntry>().CountAsync()); await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.ExecuteSqlRawAsync("UPDATE material_ledger SET delta = delta + 1")); });
         var report = await f.Staff.GetFromJsonAsync<JsonElement>(Root + "/report"); Assert.Equal(2, report.GetProperty("totalCount").GetInt32());
     }
-    private static async Task<string> Source(EquipmentStaffWorkflowTests.Fixture f, bool mixed = false)
+    private static async Task<string> Source(EquipmentStaffWorkflowTests.Fixture f, bool mixed = false, string department = "PB_TARGET")
     {
         var lines = new List<object> { new { sourceLineCode = "M1", kind = "Material", description = "Replacement part", quantity = 3, unit = "CAI", specialization = "Common" } };
         if (mixed) lines.Add(new { sourceLineCode = "E1", kind = "Equipment", description = "Equipment", quantity = 1, unit = "CAI", categoryCode = "CAT_ROLE", specialization = "Common" });
-        var result = await Json(await f.Manager.PostAsJsonAsync("/api/v1/procurement-requests/simulated-events", new { eventId = Guid.NewGuid(), externalCode = "MATERIAL-SOURCE", sourceVersion = 1, action = "Create", request = new { requestType = "Purchase", title = "Materials for requesting department", requestingDepartmentCode = "PB_TARGET", sourceStatus = "Submitted", createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z", lines } }));
+        var result = await Json(await f.Manager.PostAsJsonAsync("/api/v1/procurement-requests/simulated-events", new { eventId = Guid.NewGuid(), externalCode = "MATERIAL-SOURCE", sourceVersion = 1, action = "Create", request = new { requestType = "Purchase", title = "Materials for requesting department", requestingDepartmentCode = department, sourceStatus = "Submitted", createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z", lines } }));
         var code = result.GetProperty("displayCode").GetString()!; await SourceRequestAssignmentTests.Assign(f, code); return code;
     }
     private static async Task<string> SourceIssue(EquipmentStaffWorkflowTests.Fixture f, string source, string location)
@@ -266,7 +314,7 @@ public sealed class MaterialInventoryTests
     [PostgreSqlFact]
     public async Task Legacy_posted_material_issues_complete_on_upgrade_without_reposting_or_completing_mixed_deliveries()
     {
-        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
         var location = await Catalog(f); await Stock(f, location);
         var ordinary = Code(await Doc(f, "Issue", [Line(location, 2)], target: "PB_TARGET"));
         await Act(f, ordinary, "post");
@@ -295,21 +343,50 @@ public sealed class MaterialInventoryTests
         });
     }
     [PostgreSqlFact]
-    public async Task Mixed_equipment_and_material_delivery_cannot_be_completed_separately()
+    public async Task Mixed_delivery_confirms_equipment_separately_and_rolls_back_failed_material_receipt()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true); var location = await Catalog(f); await Stock(f, location); var source = await Source(f, mixed: true); var material = await SourceIssue(f, source, location);
         var transfer = await Json(await f.Staff.PostAsJsonAsync("/api/v1/device-transfers", new { sourceRequestCode = source, sourceDepartmentCode = "PB_TEST", targetDepartmentCode = "PB_TARGET", targetResponsibleAccountCode = "TK_DEPARTMENT", reason = "Whole equipment allocation", items = new[] { new { deviceCode = "TB-ROLE-001", sourceLineCode = "E1" } } }), HttpStatusCode.Created);
         var code = transfer.GetProperty("transferCode").GetString()!; await Expect(await f.Department.PostAsJsonAsync("/api/v1/device-transfers/" + code + "/confirm-receipt-intent", new { }));
-        await Expect(await f.Department.PostAsJsonAsync("/api/v1/device-transfers/" + code + "/handover-complete", new { items = new[] { new { deviceCode = "TB-ROLE-001", condition = "Good" } } }), HttpStatusCode.Conflict);
-        await Act(f, material, "receive", f.Department, HttpStatusCode.BadRequest);
-        var body = new { requestId = Guid.NewGuid(), version = 2, devices = new[] { new { deviceCode = "TB-ROLE-001", condition = "Good" } } };
+        await Expect(await f.Department.PostAsJsonAsync("/api/v1/device-transfers/" + code + "/handover-complete", new { items = new[] { new { deviceCode = "TB-ROLE-001", condition = "Good" } } }));
+        var sourceDetail = await f.Department.GetFromJsonAsync<JsonElement>("/api/v1/procurement-requests/" + source);
+        Assert.Equal("AwaitingReceipt", sourceDetail.GetProperty("summary").GetProperty("status").GetString());
+        Assert.False(sourceDetail.GetProperty("canConfirmReceipt").GetBoolean());
+        Assert.True(sourceDetail.GetProperty("canConfirmMaterialReceipt").GetBoolean());
+        var body = new { requestId = Guid.NewGuid(), version = 2 };
         await f.InDb(async db => await db.Database.ExecuteSqlRawAsync("CREATE FUNCTION fail_combined_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Combined audit failure'; END $$; CREATE TRIGGER fail_combined_audit BEFORE INSERT ON material_document_history FOR EACH ROW EXECUTE FUNCTION fail_combined_audit();"));
         await Expect(await f.Department.PostAsJsonAsync(Root + "/documents/" + material + "/receive", body), HttpStatusCode.ServiceUnavailable);
-        await f.InDb(async db => { Assert.Equal(CSVC.Core.DeviceTransfers.DeviceTransferStatus.Approved, (await db.DeviceTransfers.SingleAsync()).Status); Assert.Equal(MaterialDocumentStatus.AwaitingReceipt, (await db.Set<MaterialDocument>().SingleAsync(d => d.Code == material)).Status); await db.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_combined_audit ON material_document_history; DROP FUNCTION fail_combined_audit();"); });
+        await f.InDb(async db => { Assert.Equal(CSVC.Core.DeviceTransfers.DeviceTransferStatus.Completed, (await db.DeviceTransfers.SingleAsync()).Status); Assert.Equal(MaterialDocumentStatus.AwaitingReceipt, (await db.Set<MaterialDocument>().SingleAsync(d => d.Code == material)).Status); await db.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_combined_audit ON material_document_history; DROP FUNCTION fail_combined_audit();"); });
         await Expect(await f.Department.PostAsJsonAsync(Root + "/documents/" + material + "/receive", body));
         await f.InDb(async db => { Assert.Equal(CSVC.Core.DeviceTransfers.DeviceTransferStatus.Completed, (await db.DeviceTransfers.SingleAsync()).Status); Assert.Equal(MaterialDocumentStatus.Completed, (await db.Set<MaterialDocument>().SingleAsync(d => d.Code == material)).Status); });
         await Expect(await f.Department.PostAsJsonAsync(Root + "/documents/" + material + "/receive", body));
     }
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Mixed_internal_delivery_receives_materials_independently_from_equipment_use(bool equipmentFirst)
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
+        var location = await Catalog(f); await Stock(f, location);
+        var source = await Source(f, mixed: true, department: "PB_TEST");
+        var material = await SourceIssue(f, source, location);
+        var route = "/api/v1/procurement-requests/" + source;
+        async Task UseEquipment() => await Expect(await f.Staff.PostAsJsonAsync("/api/v1/devices/put-into-use", new {
+            sourceRequestCode = source, items = new[] { new { sourceLineCode = "E1", deviceCode = "TB-ROLE-001", responsibleAccountCode = "TK_STAFF" } }
+        }));
+        if (equipmentFirst) await UseEquipment(); else await Act(f, material, "receive");
+        var partial = await f.Staff.GetFromJsonAsync<JsonElement>(route);
+        Assert.Equal(equipmentFirst ? "AwaitingReceipt" : "AwaitingHandover", partial.GetProperty("summary").GetProperty("status").GetString());
+        Assert.Equal(equipmentFirst, partial.GetProperty("canConfirmMaterialReceipt").GetBoolean());
+        if (equipmentFirst) await Act(f, material, "receive"); else await UseEquipment();
+        var complete = await f.Staff.GetFromJsonAsync<JsonElement>(route);
+        Assert.Equal("Completed", complete.GetProperty("summary").GetProperty("status").GetString());
+        await f.InDb(async db => {
+            Assert.Equal(CSVC.Core.Devices.DeviceUseState.InUse, (await db.Devices.SingleAsync(d => d.DeviceCode == "TB-ROLE-001")).UseState);
+            Assert.Equal(MaterialDocumentStatus.Completed, (await db.Set<MaterialDocument>().SingleAsync(d => d.Code == material)).Status);
+        });
+    }
+
     [PostgreSqlFact]
     public async Task Service_result_requires_reconciled_materials_and_keeps_detailed_interventions()
     {

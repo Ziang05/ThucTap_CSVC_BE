@@ -129,7 +129,10 @@ public sealed class MaterialDeliveryDevice
 }
 public sealed record MaterialDocumentSummary(string Code, MaterialDocumentKind Kind, MaterialDocumentStatus Status, string Reason,
     string CreatedByAccountCode, DateTimeOffset CreatedAt, string? PostedByAccountCode, DateTimeOffset? PostedAt,
-    string? RequestCode, string? TargetDepartmentCode, string? TargetDepartmentName, int LineCount, int Version);
+    string? RequestCode, string? TargetDepartmentCode, string? TargetDepartmentName, int LineCount, int Version)
+{
+    public bool CanPost { get; init; }
+}
 public sealed record MaterialLineDto(Guid Id, int LineNo, string MaterialCode, string MaterialName, MaterialKind MaterialKind,
     string UnitCode, string UnitName, int DecimalPlaces, string LocationCode, string LocationName, string WarehouseCode,
     string? ToLocationCode, decimal Quantity, MaterialCondition Condition, string? ConditionNote,
