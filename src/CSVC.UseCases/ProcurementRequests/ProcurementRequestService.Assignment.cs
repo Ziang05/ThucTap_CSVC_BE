@@ -39,6 +39,7 @@ public sealed partial class ProcurementRequestService
             var hash = CommandHash(request.DisplayCode, input);
             if (await ReplayCommandAsync(request, input.RequestId, actor.Id, hash, token)) return true;
             await EditableAsync(code, input.Version, token);
+            RequireExecutionScope(request);
             var before = await AssignmentAsync(request, token);
             var assigneeCode = BusinessCode.Normalize(input.AssigneeAccountCode);
             Guid? selected = null;
@@ -64,7 +65,7 @@ public sealed partial class ProcurementRequestService
         if (actor.Role != RoleCodes.EquipmentManager) throw ForbiddenSource();
         var all = await records.GetAllAsync(ct);
         var result = new List<RequestWorkloadDto>();
-        foreach (var group in all.GroupBy(r => r.AssigneeAccountId))
+        foreach (var group in all.Where(r => r.ParentRequestId != null || !all.Any(t => t.ParentRequestId == r.Id)).GroupBy(r => r.AssigneeAccountId))
         {
             var account = group.Key is null ? null : await uow.Accounts.GetByIdAsync(group.Key, ct);
             var name = account is null ? "Chưa phân công" : (await uow.UserProfiles.GetByIdAsync(account.UserProfileId, ct))!.FullName;

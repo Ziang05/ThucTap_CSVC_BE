@@ -25,7 +25,7 @@ public sealed partial class ProcurementRequestService
     }
     private static void RequireVisible(ProcurementRequest request, Reader actor)
     {
-        if (actor.Role == RoleCodes.EquipmentStaff && request.AssigneeAccountId != actor.Id) throw Missing();
+        if (actor.Role == RoleCodes.EquipmentStaff && request.AssigneeAccountId != actor.Id && !request.Tasks.Any(t => t.AssigneeAccountId == actor.Id)) throw Missing();
         if (actor.Role == RoleCodes.DepartmentStaff && request.RequestingDepartmentCode != actor.DepartmentCode) throw Missing();
     }
     private static bool IsReceiver(ProcurementRequest request, Reader actor)
@@ -122,6 +122,7 @@ public sealed partial class ProcurementRequestService
             var actor = await ReadActorAsync(token); Validate(input);
             var request = await requests.GetAsync(code, true, token) ?? throw Missing();
             RequireVisible(request, actor);
+            RequireExecutionScope(request);
             if (!IsReceiver(request, actor)) throw ForbiddenSource();
             var hash = CommandHash(request.DisplayCode, input);
             if (await ReplayCommandAsync(request, input.RequestId, actor.Id, hash, token)) return true;

@@ -104,6 +104,12 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
     public async Task<IReadOnlyList<RequestDocumentDto>> DocumentsAsync(ProcurementRequest request, CancellationToken ct)
     {
         var result = new List<RequestDocumentDto>();
+        if (request.Tasks.Count > 0)
+        {
+            foreach (var task in request.Tasks)
+                result.AddRange(await DocumentsAsync((await requests.GetAsync(task.DisplayCode, false, ct))!, ct));
+            return result;
+        }
         foreach (var link in await links.FindAsync(l => l.RequestId == request.Id, ct))
         {
             string status; bool executed, open;
@@ -150,7 +156,7 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         if (record is null || record.RequestType != ProcurementRequestType.Purchase
             || record.Status is ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) return;
         var request = (await requests.GetAsync(record.DisplayCode, true, ct))!;
-        if (!request.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment)) return;
+        if (request.Tasks.Count > 0 || !request.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment)) return;
         var documents = await DocumentsAsync(request, ct);
         var allocation = documents.SingleOrDefault(document => document.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse
             && (document.Open || document.Executed));
