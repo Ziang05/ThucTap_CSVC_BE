@@ -20,8 +20,8 @@ public sealed class SourceRequestAssignmentTests
         => (await f.Manager.GetFromJsonAsync<JsonElement>(Root + "/" + code)).GetProperty("summary").GetProperty("version").GetInt32();
     internal static async Task Assign(EquipmentStaffWorkflowTests.Fixture f, string code, string employee = "TK_STAFF")
         => await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + code + "/assignment", new { requestId = Guid.NewGuid(), version = await Version(f, code), assigneeAccountCode = employee, reason = "Responsible employee updated" }));
-    internal static async Task<string> Create(EquipmentStaffWorkflowTests.Fixture f, bool repair = false, bool specialized = false, string department = "PB_TARGET")
-        => (await Read(await f.Manager.PostAsJsonAsync(Root + "/simulated-events", new { eventId = Guid.NewGuid(), externalCode = "TEST-" + Guid.NewGuid().ToString("N"), sourceVersion = 1, action = "Create", request = new { requestType = repair ? "Repair" : "Purchase", title = "Inherited work", requestingDepartmentCode = department, sourceStatus = "Submitted", createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z", lines = new[] { new { sourceLineCode = "L1", kind = "Equipment", description = "Requested work", quantity = 1, unit = "Cai", categoryCode = "CAT_ROLE", deviceCode = repair ? "TB-ROLE-001" : null, specialization = specialized ? "Specialized" : "Common" } } } }))).GetProperty("displayCode").GetString()!;
+    internal static async Task<string> Create(EquipmentStaffWorkflowTests.Fixture f, bool repair = false, bool specialized = false, string department = "PB_TARGET", int quantity = 1)
+        => (await Read(await f.Manager.PostAsJsonAsync(Root + "/simulated-events", new { eventId = Guid.NewGuid(), externalCode = "TEST-" + Guid.NewGuid().ToString("N"), sourceVersion = 1, action = "Create", request = new { requestType = repair ? "Repair" : "Purchase", title = "Inherited work", requestingDepartmentCode = department, sourceStatus = "Submitted", createdAt = "2026-10-21T08:00:00Z", updatedAt = "2026-10-21T08:01:00Z", lines = new[] { new { sourceLineCode = "L1", kind = "Equipment", description = "Requested work", quantity, unit = "Cai", categoryCode = "CAT_ROLE", deviceCode = repair ? "TB-ROLE-001" : null, specialization = specialized ? "Specialized" : "Common" } } } }))).GetProperty("displayCode").GetString()!;
     private static async Task MoveSecondEmployee(EquipmentStaffWorkflowTests.Fixture f)
         => await f.InDb(async db => { var a = await db.Accounts.SingleAsync(a => a.AccountCode == "TK_FOREIGN"); (await db.UserProfiles.SingleAsync(p => p.Id == a.UserProfileId)).DepartmentId = (await db.Departments.SingleAsync(d => d.Code == "PB_TEST")).Id; await db.SaveChangesAsync(); });
 
@@ -188,14 +188,13 @@ public sealed class SourceRequestAssignmentTests
     [PostgreSqlFact]
     public async Task Reassignment_revokes_previous_staff_and_preserves_manager_approval_and_department_handover()
     {
-        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(); await MoveSecondEmployee(f); var code = await Create(f); await Assign(f, code);
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true); await MoveSecondEmployee(f); var code = await Create(f); await Assign(f, code);
         var transfer = await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-transfers", new { sourceRequestCode = code, sourceDepartmentCode = "PB_TEST", targetDepartmentCode = "PB_TARGET", targetResponsibleAccountCode = "TK_DEPARTMENT", reason = "Whole allocation", items = new[] { new { sourceLineCode = "L1", deviceCode = "TB-ROLE-001" } } }), HttpStatusCode.Created);
         var route = "/api/v1/device-transfers/" + transfer.GetProperty("transferCode").GetString();
         await Assign(f, code, "TK_FOREIGN");
         await Expect(await f.Staff.PostAsJsonAsync(route + "/cancel", new { }), HttpStatusCode.Forbidden);
         await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/status", new { version = await Version(f, code), status = "InProgress" }), HttpStatusCode.Forbidden);
-        await Expect(await f.ForeignStaff.PostAsJsonAsync(Root + "/" + code + "/status", new { version = await Version(f, code), status = "InProgress" }));
-        await Expect(await f.Department.PostAsync(route + "/confirm-receipt-intent", null));
+        await Expect(await f.ForeignStaff.PostAsJsonAsync(Root + "/" + code + "/status", new { version = await Version(f, code), status = "InProgress" }), HttpStatusCode.Conflict);
         await Expect(await f.Department.PostAsJsonAsync(route + "/handover-complete", new { items = new[] { new { deviceCode = "TB-ROLE-001", condition = "Good" } } }));
         await Expect(await f.ForeignStaff.PostAsJsonAsync(Root + "/" + code + "/complete", new { version = await Version(f, code) }));
         await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + code + "/assignment", new { requestId = Guid.NewGuid(), version = await Version(f, code), assigneeAccountCode = "TK_STAFF", reason = "Too late" }), HttpStatusCode.Conflict);
@@ -226,6 +225,7 @@ public sealed class SourceRequestAssignmentTests
     public async Task Reassigned_receipt_keeps_manager_approval_and_only_new_owner_receives_into_qttb()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(); await MoveSecondEmployee(f); var code = await Create(f); await Assign(f, code);
+        await PurchaseTrackingTests.Track(f, code);
         await Read(await f.Manager.PostAsJsonAsync("/api/v1/suppliers", new { displayCode = "NCC_ASSIGN", name = "Supplier" }), HttpStatusCode.Created);
         var receipt = await Read(await f.Staff.PostAsJsonAsync("/api/v1/device-receipts", new { sourceRequestCode = code, supplierCode = "NCC_ASSIGN", requestingDepartmentCode = "PB_TARGET", deliveryDate = "2026-10-21", deliveryBatch = "1", items = new[] { new { sourceLineCode = "L1", categoryCode = "CAT_ROLE", name = "New equipment" } } }), HttpStatusCode.Created);
         var route = "/api/v1/device-receipts/" + receipt.GetProperty("receiptCode").GetString();
@@ -237,7 +237,7 @@ public sealed class SourceRequestAssignmentTests
     }
 
     [PostgreSqlFact]
-    public async Task Repair_material_documents_follow_current_source_assignee_when_posting_and_returning()
+    public async Task Repair_material_posting_follows_assignee_and_returns_follow_receiving_department()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(); await MoveSecondEmployee(f); var code = await Create(f, repair: true); await Assign(f, code);
         var order = await Read(await f.Staff.PostAsJsonAsync(Root + "/" + code + "/start-repair", new { requestId = Guid.NewGuid(), version = await Version(f, code), items = new[] { new { sourceLineCode = "L1", executionMethod = "OnSite" } } }));
@@ -252,9 +252,9 @@ public sealed class SourceRequestAssignmentTests
         var post = new { requestId = Guid.NewGuid(), version = issue.GetProperty("summary").GetProperty("version").GetInt32() };
         await Expect(await f.Staff.PostAsJsonAsync(route + "/post", post), HttpStatusCode.Forbidden);
         await Expect(await f.ForeignStaff.PostAsJsonAsync(route + "/post", post));
-        await Expect(await f.ForeignStaff.PostAsJsonAsync(route + "/receive", new { requestId = Guid.NewGuid(), version = post.version + 1 }));
+        Assert.Equal("Completed", (await Read(await f.ForeignStaff.GetAsync(route))).GetProperty("summary").GetProperty("status").GetString());
         var back = new { requestId = Guid.NewGuid(), kind = "ReturnUnused", reason = "Unused part", lines = new[] { new { materialCode = "VT_ASSIGN", quantity = 1, condition = "New", originalIssueLineId = issue.GetProperty("lines")[0].GetProperty("id").GetGuid() } } };
-        await Expect(await f.Staff.PostAsJsonAsync(materials + "/documents", back), HttpStatusCode.Forbidden);
+        await Expect(await f.Department.PostAsJsonAsync(materials + "/documents", back), HttpStatusCode.Forbidden);
         await Read(await f.ForeignStaff.PostAsJsonAsync(materials + "/documents", back));
     }
 

@@ -84,7 +84,9 @@ public sealed partial class MaterialService
             doc.Kind == MaterialDocumentKind.Issue && doc.Status == MaterialDocumentStatus.Completed && doc.PostedAt != null
                 && doc.TargetDepartmentId == actor.DepartmentId && (actor.Staff || actor.Department),
             doc.Kind is MaterialDocumentKind.ReturnUnused or MaterialDocumentKind.ReceiveRecovered
-                && doc.Status == MaterialDocumentStatus.PendingApproval && (actor.Staff || actor.Manager));
+                && doc.Status == MaterialDocumentStatus.PendingApproval && (actor.Staff || actor.Manager),
+            doc.Kind == MaterialDocumentKind.Issue && doc.ProcurementRequestId != null && doc.Status == MaterialDocumentStatus.AwaitingReceipt
+                && doc.TargetDepartmentId == actor.DepartmentId && (actor.Staff || actor.Department));
     }
     private async Task<EquipmentChangeDto> ChangeDtoAsync(EquipmentChange change, CancellationToken ct)
     {

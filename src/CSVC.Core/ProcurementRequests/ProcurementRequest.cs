@@ -44,6 +44,10 @@ public sealed class ProcurementRequest
     public string? Result { get; set; }
     public string? ResultReason { get; set; }
     public DateTimeOffset? ClosedAt { get; set; }
+    public Guid? ParentRequestId { get; set; }
+    public ProcurementRequest? ParentRequest { get; set; }
+    public string? TaskGroupKey { get; set; }
+    public ICollection<ProcurementRequest> Tasks { get; set; } = new List<ProcurementRequest>();
     public ICollection<ProcurementRequestLine> Lines { get; set; } = new List<ProcurementRequestLine>();
 }
 

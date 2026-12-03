@@ -50,12 +50,16 @@ public sealed class PmmsRequestLine
 
 public sealed class ProcurementQuery
 {
+    public bool TasksOnly { get; init; }
+    [StringLength(32)] public string? ParentRequestCode { get; init; }
+    [StringLength(32)] public string? AssigneeAccountCode { get; init; }
     [StringLength(200)] public string? Search { get; init; }
     [StringLength(32)] public string? RequestingDepartmentCode { get; init; }
     [EnumDataType(typeof(ProcurementRequestType))] public ProcurementRequestType? RequestType { get; init; }
     [EnumDataType(typeof(ProcurementRequestStatus))] public ProcurementRequestStatus? Status { get; init; }
     public bool? RequiresReview { get; init; }
     public bool AssignedToMe { get; init; }
+    public bool Assigned { get; init; }
     public bool Unassigned { get; init; }
     [Range(1, 1000000)] public int Page { get; init; } = 1;
     [Range(1, 100)] public int PageSize { get; init; } = 20;
@@ -63,6 +67,12 @@ public sealed class ProcurementQuery
 public sealed record ProcurementSummary(string DisplayCode, string Source, string ExternalCode, ProcurementRequestType RequestType,
     string Title, string RequestingDepartmentCode, ProcurementRequestStatus Status, bool RequiresReview, int SourceVersion, int Version, DateTimeOffset ReceivedAt)
 {
+    public bool CanViewDetail { get; init; } = true;
+    public string? ParentRequestCode { get; init; }
+    public int TotalTasks { get; init; }
+    public int AssignedTasks { get; init; }
+    public int CompletedTasks { get; init; }
+    public int CancelledTasks { get; init; }
     public string? AssigneeAccountCode { get; init; }
     public string? AssigneeName { get; init; }
 }
@@ -83,6 +93,8 @@ public sealed record ProcurementDetail(ProcurementSummary Summary, bool IsSimula
     string? Notes, string? MappingIssue, string? PendingSourcePayload, string? Result, string? ResultReason, DateTimeOffset? ClosedAt,
     IReadOnlyList<ProcurementLineDto> Lines, IReadOnlyList<RequestDocumentDto> Documents, bool CanCancel)
 {
+    public bool CanSplit { get; init; }
+    public IReadOnlyList<ProcurementSummary> Tasks { get; init; } = [];
     public RequestAssignmentDto? Assignment { get; init; }
     public bool CanExecute { get; init; }
     public bool CanAssign { get; init; }
@@ -91,10 +103,23 @@ public sealed record ProcurementDetail(ProcurementSummary Summary, bool IsSimula
     public bool RequiresResultAcceptance { get; init; }
     public bool CanAcceptResults { get; init; }
     public bool CanConfirmReceipt { get; init; }
+    public bool PurchaseTracking { get; init; }
     public IReadOnlyList<RepairResultDto> RepairResults { get; init; } = [];
 }
 public sealed record RequestAssigneeDto(string AccountCode, string FullName);
 public sealed record RequestAssignmentDto(string AccountCode, string FullName, string AssignedByAccountCode, DateTimeOffset AssignedAt);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class SplitSourceRequest
+{
+    public Guid RequestId { get; init; }
+    [Range(1, int.MaxValue)] public int Version { get; init; }
+    [Required, MinLength(1), MaxLength(100)] public List<SourceTaskPlan> Tasks { get; init; } = [];
+}
+public sealed class SourceTaskPlan
+{
+    [Required, StringLength(200)] public string Title { get; init; } = "";
+    [Required, MinLength(1), MaxLength(100)] public List<string> SourceLineCodes { get; init; } = [];
+}
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class AssignSourceRequest
 {
@@ -119,8 +144,15 @@ public sealed class SourceRepairPlan
 }
 public sealed record RequestWorkloadDto(string? AccountCode, string FullName, int Open, int Waiting, int Completed, int Cancelled);
 public sealed record ProcurementStockLine(string SourceLineCode, string Description, string? CategoryCode,
-    int RequiredQuantity, int AvailableQuantity, int MissingQuantity);
-public sealed record ProcurementStock(bool CanAllocate, IReadOnlyList<ProcurementStockLine> Lines);
+    decimal RequiredQuantity, decimal AvailableQuantity, decimal MissingQuantity)
+{
+    public string? MaterialCode { get; init; }
+    public decimal StockQuantity { get; init; }
+}
+public sealed record ProcurementStock(bool CanAllocate, IReadOnlyList<ProcurementStockLine> Lines)
+{
+    public IReadOnlyList<ProcurementStockLine> MaterialLines { get; init; } = [];
+}
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class TrackPurchaseRequest
 {
@@ -186,6 +218,7 @@ public interface IPmmsRequestSource
 }
 public interface IProcurementRequestRepository
 {
+    Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null);
     Task<ProcurementRequest?> GetAsync(string code, bool tracked, CancellationToken ct);
     Task<ProcurementRequest?> GetBySourceAsync(string source, string externalCode, CancellationToken ct);
     Task<PagedResult<ProcurementSummary>> ListAsync(ProcurementQuery query, CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null);
@@ -193,6 +226,8 @@ public interface IProcurementRequestRepository
 }
 public interface IProcurementRequestService
 {
+    Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct);
+    Task SplitAsync(string code, SplitSourceRequest request, CancellationToken ct);
     Task<ProcurementStock> StockAsync(string code, CancellationToken ct);
     Task TrackPurchaseAsync(string code, TrackPurchaseRequest request, CancellationToken ct);
     Task ReceivePurchaseAsync(string code, ReceivePurchaseRequest request, CancellationToken ct);

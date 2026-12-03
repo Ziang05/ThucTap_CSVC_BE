@@ -2,6 +2,36 @@
 
 Yêu cầu mua sắm/sửa chữa được lập tại PMMS. PMQTTB kế thừa yêu cầu để theo dõi và giao nhân viên QTTB xử lý. Hiện nguồn PMMS vẫn là giả lập, chưa có API thật.
 
+## Phiếu yêu cầu và task xử lý (cập nhật 02/12/2026)
+
+Trang `/requests` có hai tab **Phiếu yêu cầu** và **Task xử lý**. Phiếu nhận từ nguồn có nhiều dòng thiết bị/vật tư. Quản lý mở phiếu mới, chọn **Chia task**, đặt tên và gom các nhóm vào task. **Một task có thể có nhiều nhóm thiết bị/vật tư**; mỗi dòng nguồn thuộc đúng một task. Phải xếp đủ toàn bộ nội dung phiếu trước khi lưu. Sau khi lưu, mở từng task để phân công; một nhân viên có thể phụ trách nhiều task.
+
+Phiếu cha hiển thị tổng số task, số task đã giao/tổng số và số task hoàn thành/tổng số. Số task hủy hiển thị riêng. Trạng thái phiếu được tổng hợp khi đọc: mới tiếp nhận khi các task chưa bắt đầu, đang xử lý khi đã giao hoặc đang thực hiện, hoàn tất khi tất cả task đều hoàn tất, đã hủy khi toàn bộ task hủy. Task hoàn thành không đồng nghĩa kết quả thành công; xem kết quả trong từng task.
+
+Quản lý xem nội dung, phân công và theo dõi task. **Phương án thực hiện chỉ hiển thị cho nhân viên QTTB được giao**, áp dụng giống nhau cho một hoặc nhiều dòng thiết bị/vật tư. Không hiển thị bộ chọn trạng thái, nút lưu tiến độ hoặc nút hoàn tất/kết thúc thủ công cho cả quản lý lẫn nhân viên.
+
+Trạng thái cập nhật từ chứng từ và nghiệm thu. Task vật tư theo các mốc của thiết bị. Nếu thiếu tồn, đưa vào theo dõi mua sắm rồi lập và ghi sổ phiếu nhập kho vật tư để chuyển sang chờ bàn giao. Dùng phiếu xuất dùng để cấp phát, sau đó đơn vị nhận xác nhận đã nhận đủ để hệ thống hoàn tất task. Task hỗn hợp chỉ hoàn tất khi đủ cả thiết bị và vật tư. Sửa chữa/dịch vụ có nghiệm thu tự hoàn tất khi đơn vị chấp nhận đủ kết quả; ghi nhận kết quả không đạt vẫn phải tuân thủ bước nghiệm thu. API `/status` từ chối đổi trạng thái thủ công; `/complete` chỉ nhận lần gọi lại khi task đã được luồng nghiệp vụ tự hoàn tất.
+
+Kiểm tra tồn vật tư giữ nguyên số lượng thập phân theo đơn vị tính và chia sẻ số tồn giữa các dòng cùng vật tư. Hệ thống nhận diện vật tư từ tên/mã và đơn vị trùng khớp duy nhất trong danh mục, hoặc từ phiếu nhập đã ghi sổ. Nếu chưa xác định được mã duy nhất, nhân viên chọn vật tư trên phiếu xuất dùng; backend kiểm tra đủ toàn bộ tồn trước khi lưu và kiểm tra lại khi ghi sổ. Với task hỗn hợp, phần thiết bị và vật tư kiểm tra tồn riêng, dùng chứng từ tương ứng, rồi xác nhận thực nhận cùng nhau từ phiếu xuất dùng. Phiếu xuất dùng liên kết yêu cầu sau khi ghi sổ vẫn chờ xác nhận của đơn vị nhận; chỉ xác nhận mới hoàn tất task.
+
+Cột **Sẵn sàng trong kho** hiển thị toàn bộ tồn khả dụng của danh mục thiết bị hoặc vật tư tương ứng (`stockQuantity`), không giới hạn theo số cần cấp. Ví dụ cần 1 máy in và kho đang sẵn sàng 3 máy thì hiển thị 3. Số **Còn thiếu** và khả năng cấp phát vẫn tính chung các dòng để tránh sử dụng cùng một số tồn nhiều lần; `availableQuantity` giữ số được tính cho riêng dòng đó.
+
+Mỗi task dùng luồng xử lý yêu cầu hiện có: kiểm tra tồn, theo dõi mua, nhập kho, cấp phát, xác nhận thực nhận; sửa chữa, chứng từ vật tư và nghiệm thu theo nghiệp vụ tương ứng. Tất cả chứng từ phải dùng **mã task** trong `sourceRequestCode` hoặc `requestCode`, chỉ bao phủ các dòng thuộc task đó. Phiếu đã chia không được phân công hoặc thực hiện trực tiếp. Nhân viên chỉ mở chi tiết và xử lý task được giao cho mình; tab phiếu chỉ hiện các phiếu có task của họ. Bảng **Các task của phiếu** hiển thị đủ tóm tắt mọi task của phiếu, kể cả task chưa giao hoặc giao người khác, không phụ thuộc phân trang danh sách. Trường `canViewDetail` quyết định hiển thị nút mở từng task. Quản lý và đơn vị đề xuất xem theo quyền hiện hành.
+
+Chỉ chia phiếu ở trạng thái mới tiếp nhận, đã ánh xạ, không cần đối chiếu và chưa có chứng từ mở/đã thực hiện. Phiếu cũ đang xử lý tiếp tục quy trình hiện tại để giữ lịch sử. Sau khi chia, cập nhật nguồn được giữ để quản lý đối chiếu, tạm dừng các task chưa đóng; quyết định giữ phạm vi hiện tại mở lại các task đó. Hủy từ nguồn chỉ áp dụng khi chưa có chứng từ mở/đã thực hiện hoặc task hoàn thành, và đồng thời hủy các task con.
+
+API bổ sung:
+
+- `POST /api/v1/procurement-requests/{code}/split`: quản lý gửi `requestId`, `version`, `tasks: [{ title, sourceLineCodes: ["L1", "L2"] }]`. Có kiểm tra phiên bản, chống lặp lệnh và ghi lịch sử. Mỗi task được giao người bằng API `/assignment` hiện có với mã task.
+- `GET /api/v1/procurement-requests`: chỉ phiếu cha; mỗi dòng có `totalTasks`, `assignedTasks`, `completedTasks`, `cancelledTasks`.
+- `GET /api/v1/procurement-requests?tasksOnly=true`: danh sách task, có lọc `parentRequestCode`, `assigneeAccountCode`, phân công, trạng thái và phân trang. Bộ lọc người phụ trách kết hợp với giới hạn truy cập của tài khoản; nhân viên không thể dùng bộ lọc để xem task người khác. `parentRequestCode` trên task trỏ về phiếu nguồn.
+- `GET /api/v1/procurement-requests/task-assignees`: người phụ trách có task trong phạm vi được xem của tài khoản, dùng cho bộ lọc tab Task.
+- Chi tiết phiếu bổ sung `canSplit` và `tasks`; chi tiết task giữ các trường và API thực hiện hiện có. Báo cáo tải công việc đếm task và phiếu cũ chưa chia, không đếm đôi phiếu cha đã chia.
+
+Migration `20261202084253_ProcurementRequestTasks` thêm liên kết cha/con; không đổi chứng từ cũ. Không hạ migration sau khi đã có task vì sẽ mất phạm vi xử lý; khi cần quay lại phải khôi phục bản sao trước nâng cấp.
+
+Các phần bên dưới mô tả quy trình thực hiện **trong mỗi task**, hoặc phiếu cũ chưa chia.
+
 ## Cấp phát từ kho hoặc theo dõi mua sắm thiết bị
 
 Sau khi được phân công, nhân viên xử lý yêu cầu mua sắm thiết bị theo hai lựa chọn:
@@ -41,11 +71,11 @@ Màn yêu cầu chỉ hiển thị thông tin nghiệp vụ chính. Danh sách �
 
 ## Phạm vi liên kết
 
-- Yêu cầu mới mặc định chưa phân công. Một yêu cầu nguồn là một công việc, dùng chung định danh yêu cầu; gửi lại sự kiện không tạo công việc thứ hai. Không khôi phục bảng task cũ.
+- Yêu cầu mới mặc định chưa phân công. Một phiếu nguồn có thể chia nhiều task; mỗi task có định danh riêng và dùng lại luồng thực hiện hiện có. Gửi lại sự kiện/lệnh không tạo task trùng. Không khôi phục bảng task cũ đã nghỉ sử dụng.
 - Trưởng phòng giao/đổi/gỡ người phụ trách; thay đổi có phiên bản, định danh lệnh chống lặp và lịch sử trước–sau.
 - Chỉ nhân viên hiện được giao thực hiện yêu cầu và các chứng từ liên quan: nhập, cấp phát, sử dụng tại QTTB, vật tư, sửa chữa, xuất/nhận lại và can thiệp. Đổi phân công không đổi người đã thực hiện trong lịch sử.
 - Quyền duyệt của quản lý và quyền xác nhận thực nhận/nghiệm thu của đơn vị được giữ riêng.
-- Nhập hàng về QTTB trước, sau đó cấp phát riêng; chỉ người được giao đóng yêu cầu khi đủ toàn bộ kết quả.
+- Nhập hàng về QTTB trước, sau đó cấp phát riêng; hệ thống tự hoàn tất yêu cầu khi đủ toàn bộ kết quả và các xác nhận theo nghiệp vụ.
 - **Lập phiếu nhập** sau khi xác nhận theo dõi mở ngay form Phiếu nhập dùng chung trong màn yêu cầu. Mã yêu cầu, đơn vị đề xuất và các dòng thiết bị được kế thừa; có thể chọn thiết bị đã khai báo hoặc thêm thiết bị mới, ghi vận chuyển/hóa đơn và in mã vạch sau khi lưu. Mỗi dòng giữ liên kết nguồn riêng, kể cả khi cùng loại thiết bị; số nhập không vượt số lượng yêu cầu. Lưu phiếu chưa làm tăng tồn, vẫn cần duyệt và hoàn tất tiếp nhận.
 - Sửa chữa bắt đầu bằng **Bắt đầu xử lý sửa chữa** ngay trên yêu cầu nguồn. Thiết bị, nội dung và báo hỏng được kế thừa; tạo bản ghi thực hiện đang xử lý, không lập/duyệt thêm yêu cầu sửa chữa cục bộ. Giữ nguyên các phiếu và lịch sử cũ.
 - Chuyên dụng là phân loại chuyên môn/phối hợp. Chọn tại chỗ hoặc đưa thiết bị ra ngoài theo thực tế; không ép chuyên dụng thành xuất ngoài hoặc bắt lý do ngoại lệ chỉ vì xử lý tại chỗ.

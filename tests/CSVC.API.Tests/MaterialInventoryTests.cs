@@ -254,13 +254,15 @@ public sealed class MaterialInventoryTests
         var code = Code(doc); await Act(f, code, "post"); return code;
     }
     [PostgreSqlFact]
-    public async Task Material_source_completes_after_issue_posting_and_rejects_late_pmms_cancellation()
+    public async Task Material_source_completes_after_issue_receipt_and_rejects_late_pmms_cancellation()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(); var location = await Catalog(f); await Stock(f, location); var source = await Source(f); var code = await SourceIssue(f, source, location);
         var detail = await f.Staff.GetFromJsonAsync<JsonElement>("/api/v1/procurement-requests/" + source); Assert.Contains(detail.GetProperty("documents").EnumerateArray(), d => d.GetProperty("kind").GetString() == "MaterialIssue");
-        Assert.Equal("Completed", (await Get(f, code)).GetProperty("summary").GetProperty("status").GetString());
-        var cancel = await Json(await f.Manager.PostAsJsonAsync("/api/v1/procurement-requests/simulated-events", new { eventId = Guid.NewGuid(), externalCode = "MATERIAL-SOURCE", sourceVersion = 2, action = "Cancel", reason = "Late cancellation" })); Assert.Equal("CancelRejected", cancel.GetProperty("outcome").GetString());
+        Assert.Equal("AwaitingReceipt", (await Get(f, code)).GetProperty("summary").GetProperty("status").GetString());
+        await Act(f, code, "receive", f.Department);
+        var cancel = await Json(await f.Manager.PostAsJsonAsync("/api/v1/procurement-requests/simulated-events", new { eventId = Guid.NewGuid(), externalCode = "MATERIAL-SOURCE", sourceVersion = 2, action = "Cancel", reason = "Late cancellation" })); Assert.Equal("IgnoredTerminal", cancel.GetProperty("outcome").GetString());
         detail = await f.Staff.GetFromJsonAsync<JsonElement>("/api/v1/procurement-requests/" + source);
+        Assert.Equal("Completed", detail.GetProperty("summary").GetProperty("status").GetString());
         await Expect(await f.Staff.PostAsJsonAsync("/api/v1/procurement-requests/" + source + "/complete", new { version = detail.GetProperty("summary").GetProperty("version").GetInt32() }));
     }
     [PostgreSqlFact]

@@ -39,12 +39,14 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         if (!await uow.Departments.ExistsAsync(d => (kind == RequestDocumentKind.Repair || d.Id == departmentId) && d.Code == request.RequestingDepartmentCode && d.Status == EntityStatus.Active, ct))
             throw Invalid("The document must serve the source requesting department.");
         if ((kind == RequestDocumentKind.Repair) != (request.RequestType == ProcurementRequestType.Repair)) throw Invalid("Document type does not match the source request.");
-        if (kind == RequestDocumentKind.Receipt && request.Status != ProcurementRequestStatus.TrackingPurchase)
+        var mixed = request.Lines.Any(l => l.Kind == ProcurementLineKind.Material);
+        if (kind == RequestDocumentKind.Receipt && request.Status != ProcurementRequestStatus.TrackingPurchase
+            && !(mixed && await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct)))
             throw Conflict("PURCHASE_TRACKING_REQUIRED", "Confirm purchase tracking before creating a receipt for this request.");
         if (kind == RequestDocumentKind.InternalUse && request.Lines.Any(l => l.Kind == ProcurementLineKind.Material) && deliveryScope.RequestId != request.Id)
             throw Conflict("COMBINED_DELIVERY_REQUIRED", "Confirm mixed equipment and materials from the material issue receipt operation.");
         var documents = await DocumentsAsync(request, ct);
-        if (request.Status == ProcurementRequestStatus.TrackingPurchase && kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse
+        if (!mixed && request.Status == ProcurementRequestStatus.TrackingPurchase && kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse
             && !documents.Any(document => document.Kind == RequestDocumentKind.Receipt && document.Status == "Completed"))
             throw Conflict("SOURCE_RECEIPT_NOT_COMPLETED", "Finish receiving the tracked purchase into QTTB before allocation.");
         if (documents.Any(d => d.Kind == kind && (d.Open || d.Executed))) throw Conflict("SOURCE_DOCUMENT_ALREADY_EXISTS", "Finish the existing document or cancel its draft before creating a replacement.");
@@ -104,6 +106,12 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
     public async Task<IReadOnlyList<RequestDocumentDto>> DocumentsAsync(ProcurementRequest request, CancellationToken ct)
     {
         var result = new List<RequestDocumentDto>();
+        if (request.Tasks.Count > 0)
+        {
+            foreach (var task in request.Tasks)
+                result.AddRange(await DocumentsAsync((await requests.GetAsync(task.DisplayCode, false, ct))!, ct));
+            return result;
+        }
         foreach (var link in await links.FindAsync(l => l.RequestId == request.Id, ct))
         {
             string status; bool executed, open;
@@ -147,28 +155,46 @@ public sealed class ProcurementWorkflow(IProcurementRequestRepository requests, 
         // Flush document changes inside the caller's transaction before deriving the request's progress.
         await uow.CommitAsync(ct);
         var record = await requestRecords.GetByIdAsync(requestId, ct);
-        if (record is null || record.RequestType != ProcurementRequestType.Purchase
-            || record.Status is ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) return;
+        if (record is null || record.Status is ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) return;
         var request = (await requests.GetAsync(record.DisplayCode, true, ct))!;
-        if (!request.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment)) return;
+        if (request.Tasks.Count > 0) return;
         var documents = await DocumentsAsync(request, ct);
+        if (request.RequestType == ProcurementRequestType.Repair)
+        {
+            // Current repair requests finish atomically with receiver acceptance.
+            // Older requests have no acceptance step and follow the completed repair.
+            if (request.WorkflowVersion >= 2 || request.RequiresReview || request.MappingIssue is not null || documents.Any(d => d.Open)) return;
+            var repair = documents.SingleOrDefault(d => d.Kind == RequestDocumentKind.Repair && d.Status == "Completed");
+            if (repair is null) return;
+            var order = (await services.GetAggregateAsync(repair.DocumentCode, false, ct))!;
+            if (order.Items.Any(i => i.ExecutionStatus is null or ServiceItemStatus.InProgress)) return;
+            request.Status = ProcurementRequestStatus.Completed; request.Version++;
+            request.Result = order.Items.All(i => i.ExecutionStatus == ServiceItemStatus.Completed) ? "Success" : "CompletedWithIssues";
+            request.ClosedAt = clock.GetUtcNow();
+            await events.AddAsync(new ProcurementRequestEvent { RequestId = request.Id, Action = "REQUEST_COMPLETED", Outcome = request.Result,
+                ActorAccountId = actorId, OccurredAt = clock.GetUtcNow() }, ct);
+            return;
+        }
+        var hasEquipment = request.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment);
+        var hasMaterials = request.Lines.Any(line => line.Kind == ProcurementLineKind.Material);
+        if (!hasEquipment && !hasMaterials) return;
         var allocation = documents.SingleOrDefault(document => document.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse
             && (document.Open || document.Executed));
-        var equipmentReceived = allocation is { Status: "Completed" };
-        var materialReceived = !request.Lines.Any(line => line.Kind == ProcurementLineKind.Material)
-            || documents.Any(document => document.Kind == RequestDocumentKind.MaterialIssue && document.Status == "Completed");
+        var materialIssue = documents.SingleOrDefault(document => document.Kind == RequestDocumentKind.MaterialIssue && (document.Open || document.Executed));
+        var equipmentReceived = !hasEquipment || allocation is { Status: "Completed" };
+        var materialReceived = !hasMaterials || materialIssue is { Status: "Completed" };
         var complete = equipmentReceived && materialReceived && !request.Lines.Any(line => line.Kind == ProcurementLineKind.Service)
             && !documents.Any(document => document.Open) && !request.RequiresReview && request.MappingIssue is null;
         ProcurementRequestStatus next;
         if (complete) next = ProcurementRequestStatus.Completed;
-        else if (allocation is not null) next = ProcurementRequestStatus.AwaitingReceipt;
-        else if (documents.Any(document => document.Kind == RequestDocumentKind.Receipt && document.Status == "Completed"))
+        else if (allocation is not null || materialIssue is not null) next = ProcurementRequestStatus.AwaitingReceipt;
+        else if (documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Status == "Completed"))
             next = ProcurementRequestStatus.AwaitingHandover;
         else if (request.Status == ProcurementRequestStatus.TrackingPurchase
-            || documents.Any(document => document.Kind == RequestDocumentKind.Receipt && document.Open)
+            || documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Open)
             || await events.ExistsAsync(entry => entry.RequestId == request.Id && entry.Action == "PURCHASE_TRACKING_STARTED", ct))
             next = ProcurementRequestStatus.TrackingPurchase;
-        else next = ProcurementRequestStatus.Received;
+        else next = documents.Any(document => document.Open || document.Executed) ? ProcurementRequestStatus.InProgress : ProcurementRequestStatus.Received;
         if (request.Status == next) return;
         request.Status = next; request.Version++;
         if (complete)

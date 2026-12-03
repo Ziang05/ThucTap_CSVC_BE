@@ -4690,6 +4690,10 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(4000)")
                         .HasColumnName("notes");
 
+                    b.Property<Guid?>("ParentRequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("parent_request_id");
+
                     b.Property<string>("PendingSourcePayload")
                         .HasColumnType("jsonb")
                         .HasColumnName("pending_source_payload");
@@ -4771,6 +4775,11 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("supplier_reference");
 
+                    b.Property<string>("TaskGroupKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("task_group_key");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -4801,8 +4810,12 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ServiceRecordedByAccountId");
 
-                    b.HasIndex("Source", "ExternalCode")
+                    b.HasIndex("ParentRequestId", "TaskGroupKey")
                         .IsUnique();
+
+                    b.HasIndex("Source", "ExternalCode")
+                        .IsUnique()
+                        .HasFilter("parent_request_id IS NULL");
 
                     b.HasIndex("Status", "ReceivedAt");
 
@@ -7428,10 +7441,17 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasForeignKey("AssigneeAccountId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequest", "ParentRequest")
+                        .WithMany("Tasks")
+                        .HasForeignKey("ParentRequestId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("CSVC.Core.Accounts.Account", null)
                         .WithMany()
                         .HasForeignKey("ServiceRecordedByAccountId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("ParentRequest");
                 });
 
             modelBuilder.Entity("CSVC.Core.ProcurementRequests.ProcurementRequestEvent", b =>
@@ -7852,6 +7872,8 @@ namespace CSVC.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("CSVC.Core.ProcurementRequests.ProcurementRequest", b =>
                 {
                     b.Navigation("Lines");
+
+                    b.Navigation("Tasks");
                 });
 
             modelBuilder.Entity("CSVC.Core.ServiceOrders.ExportReturnSlip", b =>
