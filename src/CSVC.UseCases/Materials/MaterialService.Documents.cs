@@ -65,7 +65,6 @@ public sealed partial class MaterialService
             doc.TargetResponsibleAccountId = account.Id;
         }
         if (doc.Kind == MaterialDocumentKind.Issue && doc.TargetDepartmentId is null && doc.ProcurementRequestId is null) throw MaterialErrors.Invalid("Select a receiving department.");
-        if (doc.Kind == MaterialDocumentKind.Receipt && doc.SupplierId is null && doc.ProcurementRequestId is null && doc.Reference is null) throw MaterialErrors.Invalid("A receipt must identify its supplier, source request or source reference.");
         await assignment.RequireMaterialAsync(doc, actor.Id, ct);
         var index = 0; Guid? originalId = null; MaterialLocation? departmentStock = null;
         foreach (var line in input.Lines)
@@ -191,11 +190,9 @@ public sealed partial class MaterialService
             {
                 RequireRecorder(actor);
                 if (doc.TargetDepartmentId != doc.DepartmentId) throw MaterialErrors.Forbidden("The receiving department must confirm delivery.");
-                if ((await DetailAsync(doc, actor, token)).CombinedInternalUse)
-                    await assignment.RequireMaterialAsync(doc, actor.Id, token);
+                await assignment.RequireMaterialAsync(doc, actor.Id, token);
             }
-            // Mixed equipment/material delivery must be coordinated before acknowledging either branch.
-            await CompleteCombinedDeliveryAsync(doc, input, actor, token);
+            await ValidateMaterialReceiptAsync(doc, input, token);
             doc.ReceivedByAccountId = actor.Id; doc.ReceivedAt = clock.GetUtcNow(); doc.Status = MaterialDocumentStatus.Completed;
         }
         else if (action == "cancel")

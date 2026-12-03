@@ -8,47 +8,70 @@ using CSVC.UseCases.Abstractions.Persistence;
 namespace CSVC.UseCases.Materials;
 
 public sealed class MaterialWorkflow(IMaterialStore store, IRepository<MaterialItem> materials, IRepository<MaterialUnit> units,
-    IRepository<MaterialLocation> locations, IRepository<MaterialWarehouse> warehouses) : IMaterialWorkflow
+    IRepository<MaterialLocation> locations, IRepository<MaterialWarehouse> warehouses, IRepository<MaterialBalance> balances,
+    IRepository<ProcurementRequestEvent> requestEvents) : IMaterialWorkflow
 {
     public async Task<IReadOnlyList<ProcurementStockLine>> RequestStockAsync(ProcurementRequest request, Guid departmentId, CancellationToken ct)
     {
-        var suffix = departmentId.ToString("N")[..30].ToUpperInvariant();
-        var warehouse = await warehouses.FirstOrDefaultAsync(w => w.Code == "KQ" + suffix && w.DepartmentId == departmentId && w.Status == EntityStatus.Active, ct);
-        var location = warehouse is null ? null : await locations.FirstOrDefaultAsync(l => l.Code == "VQ" + suffix && l.WarehouseId == warehouse.Id && l.Status == EntityStatus.Active, ct);
-        var catalog = await materials.FindAsync(m => m.Status == EntityStatus.Active, ct);
-        var unitCatalog = (await units.FindAsync(u => u.Status == EntityStatus.Active, ct)).ToDictionary(u => u.Id);
-        var received = (await store.RequestDocumentsAsync(request.Id, ct))
-            .Where(d => d.Kind == MaterialDocumentKind.Receipt && d.Status == MaterialDocumentStatus.Completed)
-            .SelectMany(d => d.Lines).ToLookup(l => l.SourceLineCode);
-        var stock = new Dictionary<Guid, decimal>();
-        var remaining = new Dictionary<Guid, decimal>();
+        var warehouseIds = (await warehouses.FindAsync(w => w.DepartmentId == departmentId && w.Status == EntityStatus.Active, ct)).Select(w => w.Id).ToArray();
+        var activeLocations = await locations.FindAsync(l => warehouseIds.Contains(l.WarehouseId) && l.Status == EntityStatus.Active, ct);
+        var locationCodes = activeLocations.ToDictionary(l => l.Id, l => l.Code);
+        var locationIds = locationCodes.Keys.ToArray();
+        var resolved = await ResolveMaterialsAsync(request, ct);
+        var inventory = await balances.FindAsync(b => locationIds.Contains(b.LocationId) && b.Quantity > 0, ct);
+        var remaining = inventory.ToDictionary(b => (b.MaterialId, b.LocationId), b => b.Quantity);
         var result = new List<ProcurementStockLine>();
         foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Material).OrderBy(l => l.SourceLineCode, StringComparer.Ordinal))
         {
-            var receivedIds = received[line.SourceLineCode].Select(l => l.MaterialId).Distinct().ToArray();
-            var candidates = catalog.Where(m => unitCatalog.TryGetValue(m.UnitId, out var unit)
-                && (string.Equals(line.Unit, unit.Code, StringComparison.OrdinalIgnoreCase) || string.Equals(line.Unit, unit.Name, StringComparison.OrdinalIgnoreCase))
-                && (receivedIds.Length > 0 ? receivedIds.Contains(m.Id)
-                    : string.Equals(m.Code, line.Description, StringComparison.OrdinalIgnoreCase) || string.Equals(m.Name, line.Description, StringComparison.OrdinalIgnoreCase))).ToArray();
-            var item = candidates.Length == 1 ? candidates[0] : null;
-            var available = 0m;
-            if (item is not null && location is not null)
-            {
-                if (!stock.TryGetValue(item.Id, out var stockQuantity))
+            var item = resolved[line.SourceLineCode];
+            var positions = new List<ProcurementStockPosition>();
+            var needed = line.Quantity;
+            if (item is not null)
+                foreach (var balance in inventory.Where(b => b.MaterialId == item.Id).OrderByDescending(b => b.Quantity).ThenBy(b => locationCodes[b.LocationId], StringComparer.Ordinal))
                 {
-                    stockQuantity = (await store.BalanceAsync(item.Id, location.Id, ct))?.Quantity ?? 0;
-                    stock[item.Id] = stockQuantity;
+                    var key = (balance.MaterialId, balance.LocationId);
+                    var take = Math.Min(needed, remaining[key]);
+                    if (take <= 0) continue;
+                    positions.Add(new(locationCodes[balance.LocationId], take));
+                    remaining[key] -= take; needed -= take;
+                    if (needed == 0) break;
                 }
-                if (!remaining.TryGetValue(item.Id, out var quantity))
-                    quantity = stockQuantity;
-                available = Math.Clamp(quantity, 0, line.Quantity);
-                remaining[item.Id] = quantity - available;
-            }
-            result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, line.Quantity, available, line.Quantity - available)
-                { MaterialCode = item?.Code, StockQuantity = item is null ? 0 : stock.GetValueOrDefault(item.Id) });
+            result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, line.Quantity, line.Quantity - needed, needed)
+                { MaterialCode = item?.Code, CatalogMissing = item is null, Positions = positions,
+                    StockQuantity = item is null ? 0 : inventory.Where(b => b.MaterialId == item.Id).Sum(b => b.Quantity) });
         }
         return result;
     }
+    private async Task<Dictionary<string, MaterialItem?>> ResolveMaterialsAsync(ProcurementRequest request, CancellationToken ct)
+    {
+        if (!request.Lines.Any(l => l.Kind == ProcurementLineKind.Material)) return new();
+        var catalog = await materials.FindAsync(m => m.Status == EntityStatus.Active, ct);
+        var unitCatalog = (await units.FindAsync(u => u.Status == EntityStatus.Active, ct)).ToDictionary(u => u.Id);
+        var documents = (await store.RequestDocumentsAsync(request.Id, ct)).Where(d => d.Status is not (MaterialDocumentStatus.Cancelled or MaterialDocumentStatus.Rejected)).ToArray();
+        var referenced = documents.Where(d => d.Kind is MaterialDocumentKind.Receipt or MaterialDocumentKind.Issue).SelectMany(d => d.Lines).ToLookup(l => l.SourceLineCode);
+        var mapped = (await requestEvents.FindAsync(e => e.RequestId == request.Id && e.Action == "CATALOG_RESOLVED" && e.Payload != null, ct))
+            .OrderBy(e => e.OccurredAt).Select(e => ProcurementJson.Read<RequestCatalogBinding>(e.Payload!))
+            .Where(b => b.MaterialCode is not null).GroupBy(b => b.SourceLineCode).ToDictionary(g => g.Key, g => g.Last().MaterialCode);
+        var result = new Dictionary<string, MaterialItem?>();
+        foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Material))
+        {
+            var referencedIds = referenced[line.SourceLineCode].Select(l => l.MaterialId).Distinct().ToArray();
+            var mappedCode = mapped.GetValueOrDefault(line.SourceLineCode);
+            var sourceCodeMatch = catalog.Any(m => string.Equals(m.Code, line.CategoryCode, StringComparison.OrdinalIgnoreCase));
+            var descriptionCodeMatch = catalog.Any(m => string.Equals(m.Code, line.Description.Trim(), StringComparison.OrdinalIgnoreCase));
+            var candidates = catalog.Where(m => unitCatalog.TryGetValue(m.UnitId, out var unit)
+                && (string.Equals(line.Unit.Trim(), unit.Code, StringComparison.OrdinalIgnoreCase) || string.Equals(line.Unit.Trim(), unit.Name, StringComparison.OrdinalIgnoreCase))
+                && (mappedCode is not null ? m.Code == mappedCode : referencedIds.Length > 0 ? referencedIds.Contains(m.Id)
+                    : sourceCodeMatch ? string.Equals(m.Code, line.CategoryCode, StringComparison.OrdinalIgnoreCase)
+                        : descriptionCodeMatch ? string.Equals(m.Code, line.Description.Trim(), StringComparison.OrdinalIgnoreCase)
+                        : string.Equals(m.Name, line.Description.Trim(), StringComparison.OrdinalIgnoreCase))).ToArray();
+            var item = candidates.Length == 1 ? candidates[0] : null;
+            result[line.SourceLineCode] = item;
+        }
+        return result;
+    }
+    public async Task<IReadOnlyDictionary<string, string?>> RequestCatalogsAsync(ProcurementRequest request, CancellationToken ct)
+        => (await ResolveMaterialsAsync(request, ct)).ToDictionary(p => p.Key, p => p.Value?.Code);
     public async Task RequireServiceReconciledAsync(ServiceOrder order, IReadOnlyList<Guid> deviceIds, CancellationToken ct)
         => await ReconcileAsync(order.Id, deviceIds, ct);
     private async Task ReconcileAsync(Guid serviceId, IReadOnlyList<Guid>? deviceIds, CancellationToken ct)

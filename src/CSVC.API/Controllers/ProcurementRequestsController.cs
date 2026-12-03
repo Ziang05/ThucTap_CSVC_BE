@@ -15,6 +15,9 @@ public sealed class ProcurementRequestsController(IProcurementRequestService ser
     { await service.SplitAsync(code, input, ct); return NoContent(); }
     [HttpGet("{code}/stock")]
     public async Task<IActionResult> Stock(string code, CancellationToken ct) => Ok(await service.StockAsync(code, ct));
+    [HttpPost("{code}/catalogs")]
+    public async Task<IActionResult> ResolveCatalogs(string code, ResolveRequestCatalogs input, CancellationToken ct)
+        => Ok(new { version = await service.ResolveCatalogsAsync(code, input, ct) });
     [HttpPost("{code}/track-purchase")]
     public async Task<IActionResult> TrackPurchase(string code, TrackPurchaseRequest input, CancellationToken ct)
     { await service.TrackPurchaseAsync(code, input, ct); return NoContent(); }

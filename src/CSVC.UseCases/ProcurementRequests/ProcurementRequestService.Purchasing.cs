@@ -32,39 +32,8 @@ public sealed partial class ProcurementRequestService
             throw Invalid("Select a purchase request with equipment or materials.");
     }
 
-    private async Task<ProcurementStock> StockAsync(ProcurementRequest request, CancellationToken ct)
-    {
-        var departmentId = await equipment.RequireConfiguredAsync(ct);
-        var stock = await uow.Devices.AvailableStockByCategoryAsync(departmentId, ct);
-        var remaining = new Dictionary<string, int>(stock, StringComparer.OrdinalIgnoreCase);
-        var result = new List<ProcurementStockLine>();
-        // Allocate specific categories before unrestricted lines; the same device cannot satisfy two source lines.
-        foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment)
-            .OrderBy(l => l.CategoryCode is null).ThenBy(l => l.SourceLineCode, StringComparer.Ordinal))
-        {
-            var required = checked((int)line.Quantity);
-            var available = line.CategoryCode is { } category ? remaining.GetValueOrDefault(category) : remaining.Values.Sum();
-            var used = Math.Min(required, available);
-            if (line.CategoryCode is { } code) remaining[code] = available - used;
-            else
-            {
-                var needed = used;
-                foreach (var key in remaining.Keys.Order(StringComparer.Ordinal).ToArray())
-                {
-                    var take = Math.Min(needed, remaining[key]);
-                    remaining[key] -= take; needed -= take;
-                    if (needed == 0) break;
-                }
-            }
-            result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, required, used, required - used)
-                { StockQuantity = line.CategoryCode is { } categoryCode ? stock.GetValueOrDefault(categoryCode) : stock.Values.Sum() });
-        }
-        var materialLines = request.Lines.Any(l => l.Kind == ProcurementLineKind.Material)
-            ? await materialWorkflow.RequestStockAsync(request, departmentId, ct) : [];
-        // Existing equipment allocation forms use CanAllocate for the equipment branch.
-        var rows = result.Count == 0 ? materialLines : result.OrderBy(line => line.SourceLineCode, StringComparer.Ordinal).ToArray();
-        return new(rows.All(line => line.MissingQuantity == 0), rows) { MaterialLines = materialLines };
-    }
+    private Task<ProcurementStock> StockAsync(ProcurementRequest request, CancellationToken ct)
+        => workflow.StockAsync(request, ct);
 
     public Task TrackPurchaseAsync(string code, TrackPurchaseRequest input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
@@ -87,7 +56,8 @@ public sealed partial class ProcurementRequestService
             if (!mixed && documents.Length != 0)
                 throw Conflict("SOURCE_DOCUMENTS_EXIST", "Handle the existing documents before choosing purchase tracking.");
             var stock = await StockAsync(request, token);
-            var equipmentShort = request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment) && !stock.CanAllocate
+            if (stock.CanAllocate) throw Conflict("SOURCE_STOCK_SUFFICIENT", "The warehouse can fulfill the entire request. Allocate the available stock.");
+            var equipmentShort = request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment) && !stock.CanAllocateEquipment
                 && !documents.Any(d => d.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse);
             var materialShort = stock.MaterialLines.Any(line => line.MissingQuantity > 0)
                 && !documents.Any(d => d.Kind == RequestDocumentKind.MaterialIssue);
@@ -111,10 +81,8 @@ public sealed partial class ProcurementRequestService
             await EditableAsync(code, input.Version, token);
             RequireEquipmentPurchase(request);
             if (!input.ReceivedInFull) throw Invalid("Confirm that all equipment has physically arrived at the requesting department.");
-            if (request.Status != ProcurementRequestStatus.AwaitingReceipt || request.RequiresReview || request.MappingIssue is not null)
+            if (request.Status is not (ProcurementRequestStatus.AwaitingHandover or ProcurementRequestStatus.AwaitingReceipt) || request.RequiresReview || request.MappingIssue is not null)
                 throw Conflict("SOURCE_REQUEST_NOT_READY", "Only a request awaiting physical receipt can be confirmed.");
-            if (request.Lines.Any(line => line.Kind == ProcurementLineKind.Material))
-                throw Conflict("COMBINED_DELIVERY_REQUIRED", "Receive equipment and materials together from the material issue.");
             var allocation = (await workflow.DocumentsAsync(request, token)).SingleOrDefault(document => document.Kind == RequestDocumentKind.Allocation && document.Open)
                 ?? throw Conflict("SOURCE_ALLOCATION_REQUIRED", "An active allocation is required before confirming physical receipt.");
             var transfer = (await uow.DeviceTransfers.FirstOrDefaultAsync(document => document.TransferCode == allocation.DocumentCode, token))!;
