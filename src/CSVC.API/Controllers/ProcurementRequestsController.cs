@@ -50,6 +50,9 @@ public sealed class ProcurementRequestsController(IProcurementRequestService ser
     [HttpPost("{code}/review-source-update")]
     public async Task<IActionResult> Review(string code, ProcurementTransition input, CancellationToken ct)
     { await service.ReviewAsync(code, input, ct); return NoContent(); }
+    [HttpPost("{code}/close-repair")]
+    public async Task<IActionResult> CloseRepair(string code, CloseRepairRequest input, CancellationToken ct)
+    { await service.CloseRepairRequestAsync(code, input, ct); return NoContent(); }
     [HttpPost("{code}/complete")]
     public async Task<IActionResult> Complete(string code, ProcurementClose input, CancellationToken ct)
     { await service.CompleteAsync(code, input, ct); return NoContent(); }

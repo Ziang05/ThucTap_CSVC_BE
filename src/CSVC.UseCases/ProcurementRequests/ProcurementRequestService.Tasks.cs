@@ -100,7 +100,7 @@ public sealed partial class ProcurementRequestService
         }, ct);
 
     private static bool CanAssignRepairLines(ProcurementRequest request)
-        => request.ParentRequestId is null && request.RequestType == ProcurementRequestType.Repair
+        => request.ParentRequestId is null && request.RequestType == ProcurementRequestType.Repair && request.WorkflowVersion >= 2
             && request.Status == ProcurementRequestStatus.Received && request.AssigneeAccountId is null
             && !request.RequiresReview && request.MappingIssue is null
             && request.Tasks.All(t => t.TaskGroupKey?.StartsWith(ProcurementRequest.RepairLineTaskPrefix, StringComparison.Ordinal) == true);
@@ -141,7 +141,7 @@ public sealed partial class ProcurementRequestService
 
     private static ProcurementRequestStatus AggregateStatus(ProcurementRequest request)
     {
-        if (request.Tasks.Count == 0 || request.Status == ProcurementRequestStatus.Cancelled) return request.Status;
+        if (request.Tasks.Count == 0 || request.Status is ProcurementRequestStatus.Cancelled or ProcurementRequestStatus.Completed) return request.Status;
         if (request.Tasks.Count < request.Lines.Count
             && request.Tasks.Any(t => t.TaskGroupKey?.StartsWith(ProcurementRequest.RepairLineTaskPrefix, StringComparison.Ordinal) == true))
             return ProcurementRequestStatus.InProgress;

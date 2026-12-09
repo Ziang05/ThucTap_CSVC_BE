@@ -48,6 +48,8 @@ public sealed class ProcurementRequest
     public ProcurementRequest? ParentRequest { get; set; }
     public const string RepairLineTaskPrefix = "repair-line:";
     public string? TaskGroupKey { get; set; }
+    public bool IsRepairLineTask => TaskGroupKey?.StartsWith(RepairLineTaskPrefix, StringComparison.Ordinal) == true;
+    public string? RepairSourceLineCode => IsRepairLineTask ? TaskGroupKey![RepairLineTaskPrefix.Length..] : null;
     public ICollection<ProcurementRequest> Tasks { get; set; } = new List<ProcurementRequest>();
     public ICollection<ProcurementRequestLine> Lines { get; set; } = new List<ProcurementRequestLine>();
 }
