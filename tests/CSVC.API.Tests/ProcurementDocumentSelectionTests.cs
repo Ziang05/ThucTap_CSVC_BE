@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CSVC.API.Tests;
 
-public sealed class ProcurementDocumentSelectionTests
+public sealed partial class ProcurementDocumentSelectionTests
 {
     private const string Root = "/api/v1/procurement-requests";
     private static Task<JsonElement> Read(HttpResponseMessage response, HttpStatusCode status = HttpStatusCode.OK) => SourceRequestAssignmentTests.Read(response, status);

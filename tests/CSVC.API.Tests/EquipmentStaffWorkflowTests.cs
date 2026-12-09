@@ -416,15 +416,17 @@ public sealed class EquipmentStaffWorkflowTests
         HttpClient department, HttpClient foreignStaff, HttpClient receiver) : IAsyncDisposable
     {
         public HttpClient Receiver { get; } = receiver;
+        public AccountApiTestHost Host => host;
         public void FailNextTransferAction(string action) => host.Failures.FailNextTransferAction = action;
         public HttpClient Manager { get; } = manager;
         public HttpClient Staff { get; } = staff;
         public HttpClient Department { get; } = department;
         public HttpClient ForeignStaff { get; } = foreignStaff;
-        public static async Task<Fixture> CreateAsync(bool stockInStorage = false)
+        public static async Task<Fixture> CreateAsync(bool stockInStorage = false, int? browserPort = null)
         {
             var database = await AccountTestDatabase.CreateAsync();
             var host = new AccountApiTestHost(database.ConnectionString);
+            if (browserPort is { } port) host.UseKestrel(port);
             try
             {
                 var seed = await host.SeedAsync();

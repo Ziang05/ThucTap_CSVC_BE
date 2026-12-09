@@ -196,3 +196,7 @@ Migration `20261209073151_ProcurementStockFulfillment` thêm thời điểm xác
 Uniqueness liên kết chứng từ là `(kind, document_code, request_id)`, phục vụ phiếu nhiều task ở Phase 5. Các bước cấp quyền/đồng bộ trạng thái kiểm tra mọi liên kết, không chỉ liên kết đầu tiên. Phase 5 dùng schema Phase 1, không thêm migration.
 
 Không hạ migration tùy tiện sau khi đã dùng kế hoạch hoặc chứng từ nhiều task: downgrade mất kế hoạch và index cũ không chấp nhận phiếu nhiều task. Khôi phục bằng bản sao trước nâng cấp khi cần.
+
+## Kiểm thử và nghiệm thu — Phase 6
+
+Ma trận tình huống, hướng dẫn chạy API/Chromium trên database riêng và checklist nghiệm thu trực tiếp: [procurement-acceptance.md](procurement-acceptance.md). Frontend có lệnh `npm run test:e2e:procurement` để chạy các luồng mua sắm với API thật và PostgreSQL của cụm `csvc`.
