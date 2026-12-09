@@ -1,6 +1,7 @@
 using CSVC.Core.Common;
 using CSVC.Core.DamageReports;
 using CSVC.Core.Devices;
+using CSVC.Core.RepairRequests;
 using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.Common;
 using CSVC.UseCases.DamageReports;
@@ -66,7 +67,23 @@ public sealed class DamageSessionRepository(CsvcDbContext context) : IDamageSess
         var page = await sorted.ThenBy(x => x.Session.Id).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToListAsync(ct);
         var ids = page.Select(x => x.Session.Id).ToArray();
         var attempts = includeDetails && ids.Length > 0 ? await Attempts(ids).ToListAsync(ct) : [];
-        var relatedAttempts = attempts.ToLookup(x => x.SessionId, x => x.Attempt);
+        var attemptIds = attempts.Select(x => x.Attempt.ItemId).ToArray();
+        var exports = sessionId.HasValue && attemptIds.Length > 0
+            ? await (from line in context.Set<ExportSlipItem>()
+                     join slip in context.Set<ExportSlip>() on line.ExportSlipId equals slip.Id
+                     where attemptIds.Contains(line.ServiceOrderItemId)
+                     orderby slip.SequenceNo, slip.DisplayCode
+                     select new
+                     {
+                         line.ServiceOrderItemId,
+                         Export = new DamageRepairExportDto(slip.DisplayCode, slip.Status, line.Result,
+                             line.ReturnItem == null ? null : line.ReturnItem.ReturnSlip.DisplayCode)
+                     }).ToListAsync(ct) : [];
+        var exportsByAttempt = exports.ToLookup(x => x.ServiceOrderItemId, x => x.Export);
+        var relatedAttempts = attempts.ToLookup(x => x.SessionId, x => x.Attempt with
+        {
+            ExportSlips = exportsByAttempt[x.Attempt.ItemId].ToArray()
+        });
         var reports = includeDetails && ids.Length > 0
             ? await (from decision in context.Set<DamageReportDecision>()
                      join report in context.DamageReports on decision.DamageReportId equals report.Id
@@ -88,6 +105,19 @@ public sealed class DamageSessionRepository(CsvcDbContext context) : IDamageSess
                              inspection.Passed, inspection.Notes, inspection.InspectedAt, account.AccountCode)
                      }).ToListAsync(ct) : [];
         var relatedInspections = inspections.ToLookup(x => x.DamageSessionId, x => x.Detail);
+        var assignments = sessionId.HasValue && ids.Length > 0
+            ? await (from session in context.Set<DeviceDamageSession>()
+                     join line in context.Set<RepairRequestLine>() on session.RepairRequestLineId equals (Guid?)line.Id
+                     join request in context.Set<RepairRequest>() on line.RequestId equals request.Id
+                     join account in context.Accounts on session.RepairAssigneeAccountId equals (Guid?)account.Id
+                     join profile in context.UserProfiles on account.UserProfileId equals profile.Id
+                     where ids.Contains(session.Id) && (departmentScope == null || request.DepartmentId == departmentScope)
+                     select new
+                     {
+                         session.Id,
+                         Assignment = new DamageSessionAssignmentDto(account.AccountCode, profile.FullName,
+                             session.RepairAssignedAt!.Value, request.Code, request.ClosedAt.HasValue)
+                     }).ToDictionaryAsync(x => x.Id, x => x.Assignment, ct) : [];
         var items = page.Select(row =>
         {
             var related = relatedAttempts[row.Session.Id].ToArray();
@@ -111,7 +141,8 @@ public sealed class DamageSessionRepository(CsvcDbContext context) : IDamageSess
                 SerialNumber = row.SerialNumber,
                 DepartmentCode = row.DepartmentCode,
                 RepairBlock = block,
-                CanCreateRepair = includeDetails && open && block is null
+                CanCreateRepair = includeDetails && open && block is null,
+                Assignment = assignments.GetValueOrDefault(row.Session.Id)
             };
         }).ToArray();
         return new(items, count, query.Page, query.PageSize);

@@ -155,6 +155,18 @@ public sealed class StandaloneRepairRequestTests
         }, HttpStatusCode.NoContent);
         detail = await fixture.Staff.GetFromJsonAsync<JsonElement>(route);
         var taskId = detail.GetProperty("lines")[0].GetProperty("task").GetProperty("id").GetGuid();
+        var sessionRoute = "/api/v1/damage-sessions/" + taskId;
+        foreach (var viewer in new[] { fixture.Manager, fixture.Staff, fixture.Department })
+        {
+            var session = await viewer.GetFromJsonAsync<JsonElement>(sessionRoute);
+            var assignment = session.GetProperty("assignment");
+            Assert.Equal("TK_STAFF", assignment.GetProperty("assigneeCode").GetString());
+            Assert.Equal("Test Staff", assignment.GetProperty("assigneeName").GetString());
+            Assert.Equal(created.GetProperty("code").GetString(), assignment.GetProperty("requestCode").GetString());
+            Assert.False(assignment.GetProperty("requestClosed").GetBoolean());
+        }
+        using (var unrelated = await fixture.Receiver.GetAsync(sessionRoute))
+            Assert.Equal(HttpStatusCode.NotFound, unrelated.StatusCode);
         var tasks = Requests + "/tasks";
         var assigned = await fixture.Manager.GetFromJsonAsync<JsonElement>(tasks + "?search=role-003&status=Assigned&pageSize=1");
         Assert.Equal(1, assigned.GetProperty("totalCount").GetInt32());

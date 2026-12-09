@@ -28,7 +28,12 @@ public sealed class DamageSessionQuery
 }
 
 public sealed record DamageRepairAttemptDto(Guid ItemId, string OrderCode, int ItemNo, ServiceWorkflowStatus OrderStatus,
-    ServiceItemStatus? ItemStatus, bool AwaitingReturn, DateTimeOffset CreatedAt);
+    ServiceItemStatus? ItemStatus, bool AwaitingReturn, DateTimeOffset CreatedAt)
+{
+    public IReadOnlyList<DamageRepairExportDto> ExportSlips { get; init; } = [];
+}
+
+public sealed record DamageRepairExportDto(string Code, ServiceWorkflowStatus Status, ExportResult? Result, string? ReturnCode);
 
 public sealed record DamageSessionInspectionDto(Guid RequestId, Guid ItemId, string OrderCode, int ItemNo, bool Passed,
     string Notes, DateTimeOffset InspectedAt, string InspectedBy);
@@ -42,7 +47,11 @@ public sealed record DamageSessionDto(Guid Id, string DeviceCode, string DeviceN
     public string DepartmentCode { get; init; } = "";
     public DamageSessionRepairBlock? RepairBlock { get; init; }
     public bool CanCreateRepair { get; init; }
+    public DamageSessionAssignmentDto? Assignment { get; init; }
 }
+
+public sealed record DamageSessionAssignmentDto(string AssigneeCode, string AssigneeName, DateTimeOffset AssignedAt,
+    string RequestCode, bool RequestClosed);
 
 public enum DamageSessionRepairBlock { ActiveRepair, AwaitingReturn, DeviceBusy, DeviceUnavailable }
 

@@ -112,14 +112,22 @@ public sealed class SourceRequestAssignmentTests
 
         var awaiting = await Read(await f.Manager.GetAsync(sessionRoute));
         Assert.True(awaiting.GetProperty("awaitingReturn").GetBoolean());
+        var attempt = Assert.Single(awaiting.GetProperty("attempts").EnumerateArray());
+        Assert.Equal(orderCode, attempt.GetProperty("orderCode").GetString());
+        var exported = Assert.Single(attempt.GetProperty("exportSlips").EnumerateArray());
+        Assert.Equal(exportCode, exported.GetProperty("code").GetString());
+        Assert.Equal("Success", exported.GetProperty("result").GetString());
+        Assert.Equal(JsonValueKind.Null, exported.GetProperty("returnCode").ValueKind);
         Assert.Equal(JsonValueKind.Null, awaiting.GetProperty("closedAt").ValueKind);
         Assert.False(awaiting.GetProperty("canCreateRepair").GetBoolean());
-        await Read(await f.Staff.PostAsJsonAsync("/api/v1/export-return-slips",
+        var returned = await Read(await f.Staff.PostAsJsonAsync("/api/v1/export-return-slips",
             new { requestId = Guid.NewGuid(), exportSlipCode = exportCode, handoverPersonName = "Courier", receivedByAccountCode = "TK_MANAGER",
                 receivedAt = "2026-10-21T11:00:00Z", items = new[] { new { itemNo = 1, conditionAtReturn = "Good" } } }), HttpStatusCode.Created);
         var open = await Read(await f.Manager.GetAsync(sessionRoute));
         Assert.Equal(JsonValueKind.Null, open.GetProperty("closedAt").ValueKind);
         Assert.False(open.GetProperty("awaitingReturn").GetBoolean());
+        Assert.Equal(returned.GetProperty("displayCode").GetString(),
+            open.GetProperty("attempts")[0].GetProperty("exportSlips")[0].GetProperty("returnCode").GetString());
         await f.InDb(async db => Assert.Equal(CSVC.Core.Devices.DeviceCondition.Damaged,
             (await db.Devices.SingleAsync(d => d.DeviceCode == deviceCode)).Condition));
 
@@ -256,6 +264,58 @@ public sealed class SourceRequestAssignmentTests
         var back = new { requestId = Guid.NewGuid(), kind = "ReturnUnused", reason = "Unused part", lines = new[] { new { materialCode = "VT_ASSIGN", quantity = 1, condition = "New", originalIssueLineId = issue.GetProperty("lines")[0].GetProperty("id").GetGuid() } } };
         await Expect(await f.Department.PostAsJsonAsync(materials + "/documents", back), HttpStatusCode.Forbidden);
         await Read(await f.ForeignStaff.PostAsJsonAsync(materials + "/documents", back));
+    }
+
+    [PostgreSqlFact]
+    public async Task Session_detail_shows_only_exports_for_its_device_in_a_multi_device_order()
+    {
+        const string reports = "/api/v1/damage-reports";
+        const string orders = "/api/v1/service-orders";
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        async Task<Guid> OpenSession(string deviceCode)
+        {
+            var report = await Read(await f.Manager.PostAsJsonAsync(reports,
+                new { requestId = Guid.NewGuid(), deviceCode, incidentType = "DAMAGE", incidentDescription = "Device needs repair" }), HttpStatusCode.Created);
+            var verified = await Read(await f.Manager.PostAsJsonAsync(reports + "/" + report.GetProperty("reportCode").GetString() + "/verify",
+                new { requestId = Guid.NewGuid(), expectedVersion = 1, outcome = "ConfirmedDamaged", reason = "Verified failure" }));
+            return verified.GetProperty("damageSessionId").GetGuid();
+        }
+
+        var first = await OpenSession("TB-ROLE-001");
+        var second = await OpenSession("TB-ROLE-002");
+        var order = await Read(await f.Staff.PostAsJsonAsync(orders, new
+        {
+            requestId = Guid.NewGuid(), orderType = "Repair",
+            items = new[]
+            {
+                new { deviceCode = "TB-ROLE-001", damageSessionId = first, executionMethod = "External" },
+                new { deviceCode = "TB-ROLE-002", damageSessionId = second, executionMethod = "External" }
+            }
+        }), HttpStatusCode.Created);
+        var orderCode = order.GetProperty("displayCode").GetString();
+        await Expect(await f.Staff.PostAsJsonAsync(orders + "/" + orderCode + "/submit-draft", new { requestId = Guid.NewGuid() }));
+        await Expect(await f.Manager.PostAsJsonAsync(orders + "/" + orderCode + "/approve", new { requestId = Guid.NewGuid() }));
+        await Read(await f.Manager.PostAsJsonAsync("/api/v1/suppliers", new { displayCode = "NCC-SESSION", name = "Workshop" }), HttpStatusCode.Created);
+
+        async Task<string?> ExportItem(int itemNo)
+        {
+            var slip = await Read(await f.Staff.PostAsJsonAsync("/api/v1/export-slips", new
+            {
+                requestId = Guid.NewGuid(), serviceOrderCode = orderCode, facilityCode = "NCC-SESSION", itemNos = new[] { itemNo }
+            }), HttpStatusCode.Created);
+            return slip.GetProperty("displayCode").GetString();
+        }
+
+        var firstExport = await ExportItem(1);
+        var secondExport = await ExportItem(2);
+        foreach (var (sessionId, itemNo, exportCode) in new[] { (first, 1, firstExport), (second, 2, secondExport) })
+        {
+            var session = await Read(await f.Manager.GetAsync("/api/v1/damage-sessions/" + sessionId));
+            var repair = Assert.Single(session.GetProperty("attempts").EnumerateArray());
+            Assert.Equal(orderCode, repair.GetProperty("orderCode").GetString());
+            Assert.Equal(itemNo, repair.GetProperty("itemNo").GetInt32());
+            Assert.Equal(exportCode, Assert.Single(repair.GetProperty("exportSlips").EnumerateArray()).GetProperty("code").GetString());
+        }
     }
 
     [PostgreSqlFact]
