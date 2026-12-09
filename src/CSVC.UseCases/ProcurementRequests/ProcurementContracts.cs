@@ -69,7 +69,6 @@ public sealed record ProcurementSummary(string DisplayCode, string Source, strin
 {
     public bool CanViewDetail { get; init; } = true;
     public string? ParentRequestCode { get; init; }
-    public string? RepairSourceLineCode { get; init; }
     public int TotalTasks { get; init; }
     public int AssignedTasks { get; init; }
     public int CompletedTasks { get; init; }
@@ -99,7 +98,6 @@ public sealed record ProcurementDetail(ProcurementSummary Summary, bool IsSimula
     IReadOnlyList<ProcurementLineDto> Lines, IReadOnlyList<RequestDocumentDto> Documents, bool CanCancel)
 {
     public bool CanSplit { get; init; }
-    public bool CanAssignRepairLines { get; init; }
     public IReadOnlyList<ProcurementSummary> Tasks { get; init; } = [];
     public RequestAssignmentDto? Assignment { get; init; }
     public bool CanExecute { get; init; }
@@ -125,14 +123,6 @@ public sealed class SplitSourceRequest
 public sealed class SourceTaskPlan
 {
     [Required, StringLength(200)] public string Title { get; init; } = "";
-    [Required, MinLength(1), MaxLength(100)] public List<string> SourceLineCodes { get; init; } = [];
-}
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class AssignRepairLinesRequest
-{
-    public Guid RequestId { get; init; }
-    [Range(1, int.MaxValue)] public int Version { get; init; }
-    [Required, StringLength(32)] public string AssigneeAccountCode { get; init; } = "";
     [Required, MinLength(1), MaxLength(100)] public List<string> SourceLineCodes { get; init; } = [];
 }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -262,7 +252,6 @@ public interface IProcurementRequestService
     Task<int> ResolveCatalogsAsync(string code, ResolveRequestCatalogs request, CancellationToken ct);
     Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct);
     Task SplitAsync(string code, SplitSourceRequest request, CancellationToken ct);
-    Task AssignRepairLinesAsync(string code, AssignRepairLinesRequest request, CancellationToken ct);
     Task<ProcurementStock> StockAsync(string code, CancellationToken ct);
     Task TrackPurchaseAsync(string code, TrackPurchaseRequest request, CancellationToken ct);
     Task ReceivePurchaseAsync(string code, ReceivePurchaseRequest request, CancellationToken ct);

@@ -34,20 +34,13 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         }
         if (query.RequestType is { } type) source = source.Where(x => x.RequestType == type);
         if (query.Status is { } status) source = source.Where(x =>
-            (x.Tasks.Any() && x.Status != ProcurementRequestStatus.Cancelled
-                ? x.Tasks.Count() < x.Lines.Count() && x.Tasks.Any(t => t.TaskGroupKey != null && t.TaskGroupKey.StartsWith(ProcurementRequest.RepairLineTaskPrefix))
-                    ? ProcurementRequestStatus.InProgress
-                : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
+            (x.Tasks.Any() ? x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
                 : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed) ? ProcurementRequestStatus.Completed
                 : x.Tasks.Any(t => t.AssigneeAccountId != null || t.Status != ProcurementRequestStatus.Received) ? ProcurementRequestStatus.InProgress
                 : ProcurementRequestStatus.Received : x.Status) == status);
         if (query.RequiresReview is { } review) source = source.Where(x => x.RequiresReview == review);
         if (query.Assigned) source = source.Where(x => x.AssigneeAccountId != null || x.Tasks.Any(t => t.AssigneeAccountId != null));
-        if (query.Unassigned) source = source.Where(x => x.Tasks.Any()
-            ? x.Tasks.Any(t => t.AssigneeAccountId == null && t.Status != ProcurementRequestStatus.Cancelled && t.Status != ProcurementRequestStatus.Completed)
-                || (x.Status != ProcurementRequestStatus.Cancelled && x.Tasks.Count() < x.Lines.Count()
-                    && x.Tasks.Any(t => t.TaskGroupKey != null && t.TaskGroupKey.StartsWith(ProcurementRequest.RepairLineTaskPrefix)))
-            : x.AssigneeAccountId == null);
+        if (query.Unassigned) source = source.Where(x => x.Tasks.Any() ? x.Tasks.Any(t => t.AssigneeAccountId == null && t.Status != ProcurementRequestStatus.Cancelled && t.Status != ProcurementRequestStatus.Completed) : x.AssigneeAccountId == null);
         if (!string.IsNullOrWhiteSpace(query.AssigneeAccountCode))
         {
             var accountCode = query.AssigneeAccountCode.Trim().ToUpperInvariant();
@@ -58,10 +51,7 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         var count = await source.CountAsync(ct);
         var items = await source.OrderByDescending(x => x.ReceivedAt).ThenBy(x => x.DisplayCode).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
             .Select(x => new ProcurementSummary(x.DisplayCode, x.Source, x.ExternalCode, x.RequestType, x.Title, x.RequestingDepartmentCode,
-                x.Tasks.Any() && x.Status != ProcurementRequestStatus.Cancelled
-                ? x.Tasks.Count() < x.Lines.Count() && x.Tasks.Any(t => t.TaskGroupKey != null && t.TaskGroupKey.StartsWith(ProcurementRequest.RepairLineTaskPrefix))
-                    ? ProcurementRequestStatus.InProgress
-                : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
+                x.Tasks.Any() ? x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
                     : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed) ? ProcurementRequestStatus.Completed
                     : x.Tasks.Any(t => t.AssigneeAccountId != null || t.Status != ProcurementRequestStatus.Received) ? ProcurementRequestStatus.InProgress
                     : ProcurementRequestStatus.Received : x.Status, x.RequiresReview, x.SourceVersion, x.Version, x.ReceivedAt)

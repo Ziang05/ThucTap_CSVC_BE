@@ -43,8 +43,23 @@ public sealed partial class ProcurementRequestService
             foreach (var plan in input.Tasks)
             {
                 var selected = plan.SourceLineCodes.Select(BusinessCode.Normalize).ToHashSet();
-                var task = CreateTask(request, plan.Title.Trim(), Guid.NewGuid().ToString("N"),
-                    request.Lines.Where(l => selected.Contains(l.SourceLineCode)));
+                var task = new ProcurementRequest
+                {
+                    DisplayCode = CSVC.UseCases.Common.FeatureCode.New("TASK"), ParentRequestId = request.Id,
+                    TaskGroupKey = Guid.NewGuid().ToString("N"), Source = request.Source, ExternalCode = request.ExternalCode,
+                    RequestType = request.RequestType, Title = plan.Title.Trim(), RequestingDepartmentCode = request.RequestingDepartmentCode,
+                    Contact = request.Contact, ContractReference = request.ContractReference, SupplierReference = request.SupplierReference,
+                    Notes = request.Notes, SourceStatus = request.SourceStatus, SourceCreatedAt = request.SourceCreatedAt,
+                    SourceUpdatedAt = request.SourceUpdatedAt, ReceivedAt = clock.GetUtcNow(), SourceVersion = request.SourceVersion,
+                    WorkflowVersion = request.WorkflowVersion, Status = ProcurementRequestStatus.Received,
+                    AssigneeAccountId = request.AssigneeAccountId, AssignedByAccountId = request.AssignedByAccountId, AssignedAt = request.AssignedAt,
+                    Lines = request.Lines.Where(l => selected.Contains(l.SourceLineCode)).Select(l => new ProcurementRequestLine
+                    {
+                        SourceLineCode = l.SourceLineCode, Kind = l.Kind, Description = l.Description, Quantity = l.Quantity,
+                        Unit = l.Unit, CategoryCode = l.CategoryCode, DeviceCode = l.DeviceCode, DamageReportCode = l.DamageReportCode,
+                        Specialization = l.Specialization
+                    }).ToList()
+                };
                 request.Tasks.Add(task);
                 await AuditAsync(task, actor.Id, "TASK_CREATED", "Received", request.DisplayCode, token);
             }
@@ -54,75 +69,6 @@ public sealed partial class ProcurementRequestService
                 request.Tasks.Select(t => new { t.DisplayCode, t.Title, sourceLineCodes = t.Lines.Select(l => l.SourceLineCode) }).ToArray(), token);
             return true;
         }, ct);
-
-    public Task AssignRepairLinesAsync(string code, AssignRepairLinesRequest input, CancellationToken ct)
-        => transaction.ExecuteAsync(async token =>
-        {
-            var actor = await ReadActorAsync(token);
-            if (actor.Role != RoleCodes.EquipmentManager) throw ForbiddenSource();
-            Validate(input);
-            var request = await requests.GetAsync(code, true, token) ?? throw Missing();
-            var hash = CommandHash(request.DisplayCode, input);
-            if (await ReplayCommandAsync(request, input.RequestId, actor.Id, hash, token)) return true;
-            await EditableAsync(code, input.Version, token);
-            if (!CanAssignRepairLines(request) || (request.Tasks.Count == 0 && (await workflow.DocumentsAsync(request, token)).Any(d => d.Open || d.Executed)))
-                throw Conflict("REPAIR_LINES_NOT_ASSIGNABLE", "This repair request is not ready for line assignment.");
-
-            var codes = input.SourceLineCodes.Select(BusinessCode.Normalize).ToArray();
-            var selected = request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment
-                && l.DeviceCode is not null && codes.Contains(l.SourceLineCode)).ToArray();
-            if (selected.Length != codes.Length)
-                throw Invalid("Select distinct equipment lines with mapped devices.");
-            if (selected.Any(l => request.Tasks.Any(t => t.TaskGroupKey == ProcurementRequest.RepairLineTaskPrefix + l.SourceLineCode)))
-                throw Conflict("REPAIR_LINE_ALREADY_ASSIGNED", "One or more lines already have tasks. Open the task to change its assignee.");
-
-            var assignee = await RequireAssigneeAsync(input.AssigneeAccountCode, token);
-            var assignedAt = clock.GetUtcNow();
-            var created = new List<ProcurementRequest>();
-            foreach (var line in selected)
-            {
-                var task = CreateTask(request, line.Description[..Math.Min(line.Description.Length, 200)],
-                    ProcurementRequest.RepairLineTaskPrefix + line.SourceLineCode, [line]);
-                task.AssigneeAccountId = assignee;
-                task.AssignedByAccountId = actor.Id;
-                task.AssignedAt = assignedAt;
-                request.Tasks.Add(task);
-                created.Add(task);
-                await AuditAsync(task, actor.Id, "TASK_CREATED", "Received", request.DisplayCode, token);
-                await AuditAsync(task, actor.Id, "ASSIGNMENT_CHANGED", "Assigned", input.AssigneeAccountCode, token);
-            }
-
-            request.Version++;
-            await CommandEventAsync(request, input.RequestId, actor.Id, hash, "REPAIR_LINES_ASSIGNED", "Assigned",
-                new { assigneeAccountCode = BusinessCode.Normalize(input.AssigneeAccountCode),
-                    tasks = created.Select(t => new { t.DisplayCode, t.Lines.Single().SourceLineCode }).ToArray() }, token);
-            return true;
-        }, ct);
-
-    private static bool CanAssignRepairLines(ProcurementRequest request)
-        => request.ParentRequestId is null && request.RequestType == ProcurementRequestType.Repair
-            && request.Status == ProcurementRequestStatus.Received && request.AssigneeAccountId is null
-            && !request.RequiresReview && request.MappingIssue is null
-            && request.Tasks.All(t => t.TaskGroupKey?.StartsWith(ProcurementRequest.RepairLineTaskPrefix, StringComparison.Ordinal) == true);
-
-    private ProcurementRequest CreateTask(ProcurementRequest request, string title, string key, IEnumerable<ProcurementRequestLine> selected)
-        => new()
-        {
-            DisplayCode = CSVC.UseCases.Common.FeatureCode.New("TASK"), ParentRequestId = request.Id,
-            TaskGroupKey = key, Source = request.Source, ExternalCode = request.ExternalCode,
-            RequestType = request.RequestType, Title = title, RequestingDepartmentCode = request.RequestingDepartmentCode,
-            Contact = request.Contact, ContractReference = request.ContractReference, SupplierReference = request.SupplierReference,
-            Notes = request.Notes, SourceStatus = request.SourceStatus, SourceCreatedAt = request.SourceCreatedAt,
-            SourceUpdatedAt = request.SourceUpdatedAt, ReceivedAt = clock.GetUtcNow(), SourceVersion = request.SourceVersion,
-            WorkflowVersion = request.WorkflowVersion, Status = ProcurementRequestStatus.Received,
-            AssigneeAccountId = request.AssigneeAccountId, AssignedByAccountId = request.AssignedByAccountId, AssignedAt = request.AssignedAt,
-            Lines = selected.Select(l => new ProcurementRequestLine
-            {
-                SourceLineCode = l.SourceLineCode, Kind = l.Kind, Description = l.Description, Quantity = l.Quantity,
-                Unit = l.Unit, CategoryCode = l.CategoryCode, DeviceCode = l.DeviceCode, DamageReportCode = l.DamageReportCode,
-                Specialization = l.Specialization
-            }).ToList()
-        };
 
     private async Task<IReadOnlyList<ProcurementSummary>> TaskSummariesAsync(ProcurementRequest request, Reader actor, CancellationToken ct)
     {
@@ -141,10 +87,7 @@ public sealed partial class ProcurementRequestService
 
     private static ProcurementRequestStatus AggregateStatus(ProcurementRequest request)
     {
-        if (request.Tasks.Count == 0 || request.Status == ProcurementRequestStatus.Cancelled) return request.Status;
-        if (request.Tasks.Count < request.Lines.Count
-            && request.Tasks.Any(t => t.TaskGroupKey?.StartsWith(ProcurementRequest.RepairLineTaskPrefix, StringComparison.Ordinal) == true))
-            return ProcurementRequestStatus.InProgress;
+        if (request.Tasks.Count == 0) return request.Status;
         if (request.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled)) return ProcurementRequestStatus.Cancelled;
         if (request.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed)) return ProcurementRequestStatus.Completed;
         return request.Tasks.Any(t => t.AssigneeAccountId is not null || t.Status != ProcurementRequestStatus.Received)

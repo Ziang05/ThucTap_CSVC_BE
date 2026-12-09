@@ -184,40 +184,6 @@ public sealed class ProcurementRequestTests
         Assert.Equal(JsonValueKind.Null, (await Detail(f, material)).GetProperty("result").ValueKind);
     }
 
-    [PostgreSqlFact]
-    public async Task Repair_line_assignment_creates_tasks_incrementally_and_replays_without_duplicates()
-    {
-        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
-        var request = await Send(f, Event("PMMS-REPAIR-LINES", type: "Repair",
-            lines: [Line("L1", device: "TB-ROLE-001"), Line("L2", device: "TB-ROLE-002")]));
-        var code = request.GetProperty("displayCode").GetString();
-        var route = Root + "/" + code;
-        var assignment = new { requestId = Guid.NewGuid(), version = request.GetProperty("version").GetInt32(),
-            assigneeAccountCode = "TK_STAFF", sourceLineCodes = new[] { "L1" } };
-
-        await Expect(await f.Staff.PostAsJsonAsync(route + "/repair-line-assignments", assignment), HttpStatusCode.Forbidden);
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/repair-line-assignments", assignment));
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/repair-line-assignments", assignment));
-
-        var parent = await Json(await f.Manager.GetAsync(route));
-        var task = Assert.Single(parent.GetProperty("tasks").EnumerateArray());
-        Assert.Equal("L1", task.GetProperty("repairSourceLineCode").GetString());
-        Assert.Equal("TK_STAFF", task.GetProperty("assigneeAccountCode").GetString());
-        Assert.True(parent.GetProperty("canAssignRepairLines").GetBoolean());
-
-        var taskRoute = Root + "/" + task.GetProperty("displayCode").GetString();
-        await Json(await f.Staff.PostAsJsonAsync(taskRoute + "/start-repair", new { requestId = Guid.NewGuid(),
-            version = task.GetProperty("version").GetInt32(), items = new[] { new { sourceLineCode = "L1", executionMethod = "OnSite" } } }));
-
-        var secondAssignment = new { requestId = Guid.NewGuid(),
-            version = parent.GetProperty("summary").GetProperty("version").GetInt32(),
-            assigneeAccountCode = "TK_STAFF", sourceLineCodes = new[] { "L2" } };
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/repair-line-assignments", secondAssignment));
-        var updated = await Json(await f.Manager.GetAsync(route));
-        Assert.Equal(2, updated.GetProperty("tasks").GetArrayLength());
-        Assert.Equal("InProgress", updated.GetProperty("summary").GetProperty("status").GetString());
-    }
-
     [PostgreSqlTheory]
     [InlineData(1)]
     [InlineData(2)]
