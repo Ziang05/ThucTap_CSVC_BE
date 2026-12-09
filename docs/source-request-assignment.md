@@ -4,6 +4,8 @@
 
 > Phase 3: chi tiết task mua sắm hiển thị bảng nhu cầu với Đáp ứng/Cần mua mới/Đã nhập; dấu **+** chọn thiết bị cụ thể hoặc số lượng vật tư để giữ chỗ cho đúng đơn vị nhận. Có thêm bảng thiết bị nhập mới đã hoàn tất và liên kết phiếu nhập. Xem [giao diện đáp ứng Phase 3](procurement-stock-fulfillment.md#giao-diện-chi-tiết-task--phase-3).
 
+> Phase 4: tổng quan task mua sắm của QTTB hiển thị theo từng dòng thiết bị/vật tư với Đã nhập/Còn và ba textbox tìm thiết bị/vật tư, tên task, tên phiếu. Tổng số/phân trang tính theo dòng trên server; đổi bộ lọc/trang xóa lựa chọn checkbox. Task sửa chữa xem bằng bộ lọc Loại yêu cầu. Xem [tổng quan Phase 4](procurement-stock-fulfillment.md#giao-diện-tổng-quan-task--phase-4).
+
 Yêu cầu mua sắm/sửa chữa được lập tại PMMS. PMQTTB kế thừa yêu cầu để theo dõi và giao nhân viên QTTB xử lý. Hiện nguồn PMMS vẫn là giả lập, chưa có API thật.
 
 ## Phiếu yêu cầu và task xử lý (cập nhật 09/12/2026)

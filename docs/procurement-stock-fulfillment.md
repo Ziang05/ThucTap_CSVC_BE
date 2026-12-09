@@ -1,6 +1,6 @@
 # Đáp ứng yêu cầu mua sắm từ kho — API Phase 1
 
-Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 đã nối giao diện checkbox và tạo task kèm phân công vào API split. Phase 3 bổ sung giao diện đáp ứng và thiết bị đã nhập; tổng quan theo dòng và lập phiếu chung thuộc Phase 4–5.
+Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 đã nối giao diện checkbox và tạo task kèm phân công vào API split. Phase 3 bổ sung giao diện đáp ứng và thiết bị đã nhập; Phase 4 nối tổng quan theo dòng và bộ lọc. Lập phiếu chung từ các dòng được chọn thuộc Phase 5.
 
 ## Chia dòng nguyên vẹn và phân công
 
@@ -106,6 +106,16 @@ Thiết bị dùng operation hold `Procurement` có owner là task, đồng th�
 - Bộ lọc chung: `status`, `requestingDepartmentCode`, `assigneeAccountCode`, `assigned`, `unassigned`, `assignedToMe`, `parentRequestCode`, `search`, `page`, `pageSize`.
 
 Page tính theo **dòng**. Item gồm `task` (tóm tắt/người phụ trách), `parentRequestTitle`, `requestingDepartmentName`, `line`, `stock`. Số liệu dùng cùng phép tính với `/stock`. Quyền và tìm kiếm áp dụng trước count/paging; bộ lọc không mở rộng quyền của nhân viên.
+
+### Giao diện tổng quan task — Phase 4
+
+- Tab **Task xử lý** của QTTB mặc định xem **Mua sắm**, gọi `/task-lines` thay danh sách tóm tắt task. Chọn **Sửa chữa / nâng cấp** tại Loại yêu cầu để dùng danh sách sửa chữa hiện có. Tab phiếu, công cụ giả lập và phạm vi xem task của tài khoản đơn vị giữ API danh sách cũ; tài khoản đơn vị không gọi endpoint `/task-lines` vốn dành cho QTTB.
+- Thứ tự cột: checkbox, **Thiết bị/vật tư, Task, Người phụ trách, Đơn vị đề xuất, Trạng thái, Yêu cầu mua sắm, Đã nhập, Còn, Thao tác**. Một task nhiều dòng lặp thông tin task ở các hàng tương ứng; Đã nhập/Còn lấy riêng từ `stock.receivedQuantity`/`stock.remainingPurchaseQuantity` của từng dòng.
+- Bộ lọc thiết bị/vật tư có Thiết bị, Vật tư hoặc tất cả. Ba textbox riêng gửi `itemSearch`, `taskSearch`, `requestSearch` đã trim, kết hợp trạng thái, đơn vị đề xuất và người phụ trách/phân công. Không dùng bộ lọc trên một trang dữ liệu đã tải. Đổi bộ lọc quay về trang 1.
+- Phân trang 20 **dòng**, tổng số lấy từ `totalCount` của `/task-lines`, không đếm số task khác nhau. Query cache chứa tài khoản, vai trò và toàn bộ tham số; nhân viên tiếp tục gửi `assignedToMe`, backend giới hạn theo người được giao. Chọn chưa phân công sẽ xóa bộ lọc người phụ trách để tránh tham số mâu thuẫn.
+- Checkbox nhận diện bằng cặp mã task/mã dòng nguồn, không dùng mã danh mục hoặc chỉ số hàng. Chọn tất cả chỉ áp dụng các dòng đủ điều kiện trên trang. Hiển thị số đã chọn và nút bỏ chọn; **đổi bộ lọc hoặc trang sẽ xóa lựa chọn**, có hướng dẫn trực tiếp trên giao diện. Dòng đóng/cần đối chiếu/không có quyền mở không được chọn; khi version thay đổi hoặc dòng biến mất, lựa chọn cũ không còn được tính.
+- Trong lúc tải lại dữ liệu hoặc chờ từ khóa mới, khóa chọn dòng. Có trạng thái đang tải, rỗng, lỗi và nút thử lại. Tên task/nút thao tác mở đúng task; cột yêu cầu mở phiếu cha, theo quyền xem hiện có. Quản lý vẫn đổi phân công qua chi tiết task.
+- Các thay đổi ở chi tiết task/chứng từ invalidate thêm `procurement-task-lines` để Đã nhập/Còn và trạng thái tổng quan cập nhật cùng chi tiết. Các nút tạo phiếu từ lựa chọn được bổ sung ở Phase 5.
 
 ## Thiết bị đã nhập
 
