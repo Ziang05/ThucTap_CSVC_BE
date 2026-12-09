@@ -170,6 +170,8 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             await workflow.LinesAsync(request, ct),
             documents, AggregateStatus(request) is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) && !documents.Any(d => d.Executed || d.Open))
         {
+            CanAssignRepairLines = actor.Role == RoleCodes.EquipmentManager && CanAssignRepairLines(request)
+                && (request.Tasks.Count > 0 || !documents.Any(d => d.Open || d.Executed)),
             CanSplit = actor.Role == RoleCodes.EquipmentManager && request.ParentRequestId is null && request.Tasks.Count == 0
                 && request.Status == ProcurementRequestStatus.Received
                 && !request.RequiresReview && request.MappingIssue is null && !documents.Any(d => d.Executed || d.Open),
@@ -261,6 +263,8 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
     private static ProcurementSummary Summary(ProcurementRequest r) => new(r.DisplayCode, r.Source, r.ExternalCode, r.RequestType, r.Title, r.RequestingDepartmentCode, AggregateStatus(r), r.RequiresReview, r.SourceVersion, r.Version, r.ReceivedAt)
     {
         ParentRequestCode = r.ParentRequest?.DisplayCode,
+        RepairSourceLineCode = r.TaskGroupKey is { } key && key.StartsWith(ProcurementRequest.RepairLineTaskPrefix, StringComparison.Ordinal)
+            ? key[ProcurementRequest.RepairLineTaskPrefix.Length..] : null,
         TotalTasks = r.Tasks.Count, AssignedTasks = r.Tasks.Count(t => t.AssigneeAccountId is not null),
         CompletedTasks = r.Tasks.Count(t => t.Status == ProcurementRequestStatus.Completed),
         CancelledTasks = r.Tasks.Count(t => t.Status == ProcurementRequestStatus.Cancelled)

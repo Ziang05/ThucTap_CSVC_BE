@@ -13,6 +13,9 @@ public sealed class ProcurementRequestsController(IProcurementRequestService ser
     [HttpPost("{code}/split")]
     public async Task<IActionResult> Split(string code, SplitSourceRequest input, CancellationToken ct)
     { await service.SplitAsync(code, input, ct); return NoContent(); }
+    [HttpPost("{code}/repair-line-assignments")]
+    public async Task<IActionResult> AssignRepairLines(string code, AssignRepairLinesRequest input, CancellationToken ct)
+    { await service.AssignRepairLinesAsync(code, input, ct); return NoContent(); }
     [HttpGet("{code}/stock")]
     public async Task<IActionResult> Stock(string code, CancellationToken ct) => Ok(await service.StockAsync(code, ct));
     [HttpPost("{code}/catalogs")]

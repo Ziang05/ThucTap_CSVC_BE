@@ -22,6 +22,14 @@ public sealed partial class ProcurementRequestService
         }
         return result.OrderBy(r => r.FullName).ThenBy(r => r.AccountCode).ToArray();
     }
+    private async Task<Guid> RequireAssigneeAsync(string code, CancellationToken ct)
+    {
+        var accountCode = BusinessCode.Normalize(code);
+        var options = await AssigneesAsync(ct);
+        if (!options.Any(o => o.AccountCode == accountCode))
+            throw Invalid("Select an active employee in the configured QTTB department.");
+        return (await uow.Accounts.FirstOrDefaultAsync(a => a.AccountCode == accountCode, ct))!.Id;
+    }
     private async Task<RequestAssignmentDto?> AssignmentAsync(ProcurementRequest request, CancellationToken ct)
     {
         if (request.AssigneeAccountId is not { } id) return null;
@@ -44,11 +52,7 @@ public sealed partial class ProcurementRequestService
             var assigneeCode = BusinessCode.Normalize(input.AssigneeAccountCode);
             Guid? selected = null;
             if (!string.IsNullOrWhiteSpace(assigneeCode))
-            {
-                var options = await AssigneesAsync(token);
-                if (!options.Any(o => o.AccountCode == assigneeCode)) throw Invalid("Select an active employee in the configured QTTB department.");
-                selected = (await uow.Accounts.FirstOrDefaultAsync(a => a.AccountCode == assigneeCode, token))!.Id;
-            }
+                selected = await RequireAssigneeAsync(assigneeCode, token);
             if (before is not null && string.IsNullOrWhiteSpace(input.Reason)) throw Invalid("Provide a reason when changing or removing responsibility.");
             if (selected == request.AssigneeAccountId) throw Invalid("Select a different assignee.");
             request.AssigneeAccountId = selected;
