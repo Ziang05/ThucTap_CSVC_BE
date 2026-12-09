@@ -81,13 +81,13 @@ public sealed partial class ProcurementRequestService
                     if (plan.Quantity > 0)
                     {
                         next.Add(new() { RequestId = request.Id, RequestLineId = line.Id, MaterialId = material.Id, Quantity = plan.Quantity });
-                        materialCheck.Lines.Add(new() { MaterialId = material.Id, Quantity = plan.Quantity,
+                        materialCheck.Lines.Add(new() { MaterialId = material.Id, Quantity = plan.Quantity, ProcurementRequestLineId = line.Id,
                             MaterialCodeSnapshot = material.Code, MaterialNameSnapshot = material.Name, UnitCodeSnapshot = unit.Code, UnitNameSnapshot = unit.Name });
                     }
                 }
                 line.StockFulfillmentQuantity = plan.Quantity;
             }
-            await workflow.RequireMaterialReservationsAsync(materialCheck, token);
+            await workflow.RequireMaterialReservationsAsync(materialCheck, token, replacingPlanForTask: request.Id);
             await workflow.ReleaseStockReservationsAsync(request, token);
             // Flush deletes before adding replacement rows with the same unique keys, inside the outer transaction.
             await uow.CommitAsync(token);

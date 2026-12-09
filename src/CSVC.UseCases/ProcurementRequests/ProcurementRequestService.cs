@@ -23,7 +23,15 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
     CSVC.UseCases.ServiceOrders.IServiceOrderService repairExecution,
     CSVC.UseCases.DeviceTransfers.IDeviceTransferService purchaseDelivery,
     IRepository<CSVC.Core.Materials.MaterialItem> materialCatalog, IRepository<CSVC.Core.Materials.MaterialUnit> materialUnits,
-    IRepository<ProcurementStockReservation> stockReservations) : IProcurementRequestService
+    IRepository<ProcurementStockReservation> stockReservations,
+    CSVC.UseCases.DeviceReceipts.IDeviceReceiptService receiptCreation,
+    CSVC.UseCases.Materials.IMaterialService materialDocuments,
+    CSVC.UseCases.Devices.IDeviceService internalDevices,
+    IRepository<ProcurementDocumentLink> documentLinks,
+    IRepository<CSVC.Core.Materials.MaterialDocument> materialRecords,
+    IRepository<CSVC.Core.Materials.MaterialBalance> materialBalances,
+    IRepository<CSVC.Core.Materials.MaterialLocation> materialLocations,
+    IRepository<CSVC.Core.Materials.MaterialWarehouse> materialWarehouses) : IProcurementRequestService
 {
     public Task<PmmsEventResult> SimulateAsync(PmmsSimulatedEvent input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
@@ -299,7 +307,10 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             {
                 RequireServiceEvidence(request);
                 await materialWorkflow.RequireRequestReadyAsync(request, ct);
-                var allocation = documents.SingleOrDefault(d => (d.Kind == RequestDocumentKind.Allocation || d.Kind == RequestDocumentKind.InternalUse) && d.Status == "Completed");
+                var completedAllocations = documents.Where(d => (d.Kind == RequestDocumentKind.Allocation || d.Kind == RequestDocumentKind.InternalUse) && d.Status == "Completed").ToArray();
+                var allocation = completedAllocations.FirstOrDefault();
+                if (allocation is not null && request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment).Any(line => completedAllocations.SelectMany(d => d.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode) != line.Quantity))
+                    throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Receive every equipment source line before completing the task.");
                 if (allocation is null && request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment))
                 {
                     var equipmentId = await equipment.RequireConfiguredAsync(ct);

@@ -261,6 +261,8 @@ public interface IProcurementRequestRepository
 }
 public interface IProcurementRequestService
 {
+    Task<ProcurementDocumentPreview> PreviewDocumentAsync(ProcurementDocumentSelection input, CancellationToken ct);
+    Task<ProcurementCreatedDocument> CreateDocumentAsync(CreateProcurementDocument input, CancellationToken ct);
     Task SaveStockFulfillmentAsync(string code, SaveStockFulfillment input, CancellationToken ct);
     Task<PagedResult<ProcurementDeviceOption>> StockDevicesAsync(string code, string sourceLineCode, ProcurementDeviceQuery query, CancellationToken ct);
     Task<PagedResult<ProcurementTaskLineDto>> TaskLinesAsync(ProcurementTaskLineQuery query, CancellationToken ct);
@@ -288,7 +290,7 @@ public interface IProcurementRequestService
 public interface IProcurementWorkflow
 {
     Task PrepareStockAllocationAsync(string? sourceCode, string sourceLineCode, CSVC.Core.Devices.Device device, Guid targetDepartmentId, Guid actorId, CancellationToken ct);
-    Task RequireMaterialReservationsAsync(CSVC.Core.Materials.MaterialDocument document, CancellationToken ct);
+    Task RequireMaterialReservationsAsync(CSVC.Core.Materials.MaterialDocument document, CancellationToken ct, Guid? replacingPlanForTask = null);
     Task ReleaseStockReservationsAsync(ProcurementRequest request, CancellationToken ct);
     Task<IReadOnlyList<ProcurementLineDto>> LinesAsync(ProcurementRequest request, CancellationToken ct);
     Task<ProcurementStock> StockAsync(ProcurementRequest request, CancellationToken ct);

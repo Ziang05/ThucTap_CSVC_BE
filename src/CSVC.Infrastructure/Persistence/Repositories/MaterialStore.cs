@@ -140,7 +140,15 @@ public sealed class MaterialStore(CsvcDbContext db) : IMaterialStore
     public Task<MaterialDocument?> DocumentAsync(string code, bool tracked, CancellationToken ct) =>
         (tracked ? db.Set<MaterialDocument>() : db.Set<MaterialDocument>().AsNoTracking()).Include(d => d.Lines).SingleOrDefaultAsync(d => d.Code == code, ct);
     public Task<MaterialBalance?> BalanceAsync(Guid materialId, Guid locationId, CancellationToken ct) => db.Set<MaterialBalance>().SingleOrDefaultAsync(b => b.MaterialId == materialId && b.LocationId == locationId, ct);
-    public async Task<IReadOnlyList<MaterialDocument>> RequestDocumentsAsync(Guid requestId, CancellationToken ct) => await db.Set<MaterialDocument>().AsNoTracking().Include(d => d.Lines).Where(d => d.ProcurementRequestId == requestId).ToArrayAsync(ct);
+    public async Task<IReadOnlyList<MaterialDocument>> RequestDocumentsAsync(Guid requestId, CancellationToken ct)
+    {
+        var sourceIds = await db.Set<CSVC.Core.ProcurementRequests.ProcurementRequestLine>().Where(l => l.RequestId == requestId).Select(l => l.Id).ToArrayAsync(ct);
+        var documents = await db.Set<MaterialDocument>().AsNoTracking().Include(d => d.Lines)
+            .Where(d => d.ProcurementRequestId == requestId || d.Lines.Any(l => l.ProcurementRequestLineId != null && sourceIds.Contains(l.ProcurementRequestLineId.Value))).ToArrayAsync(ct);
+        foreach (var document in documents)
+            document.Lines = document.Lines.Where(l => l.ProcurementRequestLineId is { } id ? sourceIds.Contains(id) : document.ProcurementRequestId == requestId).ToList();
+        return documents;
+    }
     public async Task<IReadOnlyList<MaterialDocument>> ServiceDocumentsAsync(Guid serviceId, CancellationToken ct) => await db.Set<MaterialDocument>().AsNoTracking().Include(d => d.Lines).Where(d => d.ServiceOrderId == serviceId).ToArrayAsync(ct);
     public async Task<decimal> UsedAsync(Guid issueLineId, Guid? excludeChangeId, CancellationToken ct)
         => (await db.Set<EquipmentMaterialUse>().Where(u => u.IssueLineId == issueLineId && u.ChangeId != excludeChangeId && !db.Set<EquipmentChange>().Any(c => c.ReplacesId == u.ChangeId)).SumAsync(u => (decimal?)u.Quantity, ct) ?? 0)

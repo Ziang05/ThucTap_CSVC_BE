@@ -6,6 +6,12 @@ namespace CSVC.API.Controllers;
 [Route("api/v1/procurement-requests")]
 public sealed class ProcurementRequestsController(IProcurementRequestService service) : AuthenticatedApiControllerBase
 {
+    [HttpPost("documents/preview")]
+    public async Task<IActionResult> PreviewDocument(ProcurementDocumentSelection input, CancellationToken ct)
+        => Ok(await service.PreviewDocumentAsync(input, ct));
+    [HttpPost("documents")]
+    public async Task<IActionResult> CreateDocument(CreateProcurementDocument input, CancellationToken ct)
+        => Ok(await service.CreateDocumentAsync(input, ct));
     [HttpGet("task-lines")]
     public async Task<IActionResult> TaskLines([FromQuery] ProcurementTaskLineQuery query, CancellationToken ct) => Ok(await service.TaskLinesAsync(query, ct));
     [HttpPut("{code}/stock-fulfillment")]
