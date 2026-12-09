@@ -41,3 +41,40 @@ public sealed record RepairAttemptDetail(string Code, ExecutionMethod Method, Se
 public sealed record RepairShipmentDetail(string ExportCode, ExportResult? Result, string? ReturnCode);
 
 public sealed record RepairOption(string Code, string Name);
+
+public enum RepairTaskStatus { Assigned, InProgress, AwaitingReturn, Completed, Failed, NotExecuted, Stopped }
+
+public sealed class RepairTaskQuery
+{
+    [StringLength(200)] public string? Search { get; init; }
+    [EnumDataType(typeof(RepairTaskStatus))] public RepairTaskStatus? Status { get; init; }
+    public bool Descending { get; init; } = true;
+    [Range(1, 1000000)] public int Page { get; init; } = 1;
+    [Range(1, 100)] public int PageSize { get; init; } = 20;
+}
+
+public sealed record RepairTaskRow(Guid Id, Guid LineId, string RequestCode, string RequestTitle,
+    string DeviceCode, string DeviceName, string DepartmentCode, string AssigneeCode, string AssigneeName,
+    DateTimeOffset AssignedAt, RepairTaskStatus Status);
+
+public enum RepairRequestListStatus { AwaitingAssignment, Assigned, InProgress, ReadyToClose, Closed, ClosedEarly }
+public enum RepairRequestAssignmentFilter { Unassigned, Partial, FullyAssigned }
+public enum RepairRequestSort { CreatedAt, Title, Code, Department, Status, Results }
+
+public sealed class RepairRequestSearchQuery
+{
+    [StringLength(200)] public string? Search { get; init; }
+    [StringLength(32)] public string? DepartmentCode { get; init; }
+    [StringLength(200)] public string? Assignee { get; init; }
+    [EnumDataType(typeof(RepairRequestListStatus))] public RepairRequestListStatus? Status { get; init; }
+    [EnumDataType(typeof(RepairRequestAssignmentFilter))] public RepairRequestAssignmentFilter? Assignment { get; init; }
+    public DateTimeOffset? CreatedFrom { get; init; }
+    public DateTimeOffset? CreatedTo { get; init; }
+    [EnumDataType(typeof(RepairRequestSort))] public RepairRequestSort SortBy { get; init; }
+    public bool Descending { get; init; } = true;
+    [Range(1, 1000000)] public int Page { get; init; } = 1;
+    [Range(1, 100)] public int PageSize { get; init; } = 20;
+}
+
+public sealed record RepairRequestListRow(string Code, string Title, string DepartmentCode, string DepartmentName,
+    DateTimeOffset CreatedAt, RepairRequestListStatus Status, int DeviceCount, int AssignedCount, int ResultCount);

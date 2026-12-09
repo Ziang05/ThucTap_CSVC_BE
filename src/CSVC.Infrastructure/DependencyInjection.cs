@@ -109,6 +109,8 @@ public static class DependencyInjection
         services.AddScoped<IServiceOrderRepository, ServiceOrderRepository>();
         services.AddScoped<CSVC.UseCases.ProcurementRequests.IPmmsRequestSource, CSVC.Infrastructure.ProcurementRequests.SimulatedPmmsSource>();
         services.AddScoped<CSVC.UseCases.ProcurementRequests.IProcurementRequestRepository, ProcurementRequestRepository>();
+        services.AddScoped<CSVC.UseCases.RepairRequests.IRepairTaskRepository, RepairTaskRepository>();
+        services.AddScoped<CSVC.UseCases.RepairRequests.IRepairRequestSearchRepository, RepairRequestSearchRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<CSVC.UseCases.Materials.IMaterialStore, MaterialStore>();
         services.AddHealthChecks().AddCheck<DatabaseHealthCheck>(

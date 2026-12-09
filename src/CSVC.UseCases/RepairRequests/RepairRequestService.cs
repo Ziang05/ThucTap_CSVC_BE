@@ -7,6 +7,7 @@ using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.Abstractions.Persistence;
 using CSVC.UseCases.Abstractions.Security;
 using CSVC.UseCases.Exceptions;
+using CSVC.UseCases.Common;
 using CSVC.UseCases.DamageReports;
 using CSVC.UseCases.ServiceOrders;
 using CSVC.UseCases.ServiceOrders.DTOs;
@@ -15,7 +16,7 @@ using CSVC.UseCases.Settings;
 namespace CSVC.UseCases.RepairRequests;
 
 public sealed class RepairRequestService(
-    IRepository<RepairRequest> requests, IRepository<RepairRequestLine> lines,
+    IRepository<RepairRequest> requests, IRepository<RepairRequestLine> lines, IRepairTaskRepository tasks, IRepairRequestSearchRepository search,
     IRepository<RepairRequestAttempt> attempts, IRepository<DeviceDamageSession> sessions, IDamageSessionRepository damageSessions,
     IServiceOrderRepository orders, IServiceOrderService serviceOrders,
     IRepository<ServiceOrderDeviceHold> holds, IRepository<ExportDeviceGuard> exportGuards,
@@ -40,6 +41,23 @@ public sealed class RepairRequestService(
         var departments = (await uow.Departments.FindAsync(x => departmentIds.Contains(x.Id), ct)).ToDictionary(x => x.Id);
         return visible.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Code)
             .Select(x => new RepairRequestSummary(x.Code, x.Title, departments[x.DepartmentId].Code, x.CreatedAt, x.ClosedAt.HasValue)).ToArray();
+    }
+
+    public async Task<PagedResult<RepairRequestListRow>> SearchAsync(RepairRequestSearchQuery query, CancellationToken ct)
+    {
+        var actor = await ActorAsync(ct);
+        if (query.CreatedFrom > query.CreatedTo) throw Invalid("The creation date range is invalid.");
+        return await search.SearchAsync(query,
+            actor.Role == RoleCodes.EquipmentStaff ? actor.Id : null,
+            actor.Role == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct);
+    }
+
+    public async Task<PagedResult<RepairTaskRow>> TasksAsync(RepairTaskQuery query, CancellationToken ct)
+    {
+        var actor = await ActorAsync(ct);
+        return await tasks.ListAsync(query,
+            actor.Role == RoleCodes.EquipmentStaff ? actor.Id : null,
+            actor.Role == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct);
     }
 
     public async Task<IReadOnlyList<RepairOption>> DevicesAsync(string? search, CancellationToken ct)

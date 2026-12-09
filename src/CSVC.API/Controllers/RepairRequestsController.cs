@@ -1,4 +1,5 @@
 using CSVC.UseCases.RepairRequests;
+using CSVC.UseCases.Common;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CSVC.API.Controllers;
@@ -8,6 +9,14 @@ public sealed class RepairRequestsController(RepairRequestService service) : Aut
 {
     [HttpGet]
     public Task<IReadOnlyList<RepairRequestSummary>> List(CancellationToken ct) => service.ListAsync(ct);
+
+    [HttpGet("search")]
+    public Task<PagedResult<RepairRequestListRow>> Search([FromQuery] RepairRequestSearchQuery query, CancellationToken ct)
+        => service.SearchAsync(query, ct);
+
+    [HttpGet("tasks")]
+    public Task<PagedResult<RepairTaskRow>> Tasks([FromQuery] RepairTaskQuery query, CancellationToken ct)
+        => service.TasksAsync(query, ct);
 
     [HttpGet("devices")]
     public Task<IReadOnlyList<RepairOption>> Devices([FromQuery] string? search, CancellationToken ct)
