@@ -10,6 +10,10 @@ public sealed class DeviceDamageSession
     public Guid OpenedByAccountId { get; set; }
     public DateTimeOffset? ClosedAt { get; set; }
     public Guid? ClosedByAccountId { get; set; }
+    public Guid? RepairRequestLineId { get; set; }
+    public Guid? RepairAssigneeAccountId { get; set; }
+    public Guid? RepairAssignedByAccountId { get; set; }
+    public DateTimeOffset? RepairAssignedAt { get; set; }
     public int Version { get; set; } = 1;
 }
 

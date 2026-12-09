@@ -17,6 +17,7 @@ public static class DependencyInjection
         services.AddAutoMapper(_ => { }, typeof(AccountMappingProfile));
         services.AddScoped<DamageReports.IDamageReportService, DamageReports.DamageReportService>();
         services.AddScoped<Inventories.IInventoryService, Inventories.InventoryService>();
+        services.AddScoped<RepairRequests.RepairRequestService>();
         services.AddScoped<ProcurementRequests.IProcurementRequestService, ProcurementRequests.ProcurementRequestService>();
         services.AddScoped<ProcurementRequests.IProcurementWorkflow, ProcurementRequests.ProcurementWorkflow>();
         services.AddScoped<ProcurementRequests.IRequestAssignmentPolicy, ProcurementRequests.RequestAssignmentPolicy>();

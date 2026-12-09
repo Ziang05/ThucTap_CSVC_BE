@@ -1120,6 +1120,22 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("opened_by_account_id");
 
+                    b.Property<DateTimeOffset?>("RepairAssignedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("repair_assigned_at");
+
+                    b.Property<Guid?>("RepairAssignedByAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repair_assigned_by_account_id");
+
+                    b.Property<Guid?>("RepairAssigneeAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repair_assignee_account_id");
+
+                    b.Property<Guid?>("RepairRequestLineId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("repair_request_line_id");
+
                     b.Property<int>("Version")
                         .IsConcurrencyToken()
                         .HasColumnType("integer")
@@ -1134,7 +1150,16 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("OpenedByAccountId");
 
+                    b.HasIndex("RepairAssignedByAccountId");
+
+                    b.HasIndex("RepairAssigneeAccountId");
+
+                    b.HasIndex("RepairRequestLineId")
+                        .IsUnique();
+
                     b.HasIndex("DeviceId", "OpenedAt");
+
+                    b.HasIndex("RepairRequestLineId", "DeviceId");
 
                     b.HasIndex(new[] { "DeviceId" }, "OpenDamageSession")
                         .IsUnique()
@@ -1144,6 +1169,8 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                     b.ToTable("device_damage_sessions", null, t =>
                         {
                             t.HasCheckConstraint("ck_damage_session_closed", "(closed_at IS NULL) = (closed_by_account_id IS NULL) AND (closed_at IS NULL OR closed_at >= opened_at)");
+
+                            t.HasCheckConstraint("ck_damage_session_repair_assignment", "(repair_request_line_id IS NULL AND repair_assignee_account_id IS NULL\n    AND repair_assigned_by_account_id IS NULL AND repair_assigned_at IS NULL)\nOR (repair_request_line_id IS NOT NULL AND repair_assignee_account_id IS NOT NULL\n    AND repair_assigned_by_account_id IS NOT NULL AND repair_assigned_at IS NOT NULL)");
 
                             t.HasCheckConstraint("ck_damage_session_version", "version > 0");
                         });
@@ -4977,6 +5004,116 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CSVC.Core.RepairRequests.RepairRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CloseReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ClosedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(37)
+                        .HasColumnType("character varying(37)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DepartmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClosedById");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedById");
+
+                    b.HasIndex("DepartmentId");
+
+                    b.ToTable("repair_requests", (string)null);
+                });
+
+            modelBuilder.Entity("CSVC.Core.RepairRequests.RepairRequestAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DamageSessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("LineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DamageSessionId");
+
+                    b.HasIndex("OrderId")
+                        .IsUnique();
+
+                    b.HasIndex("LineId", "Number")
+                        .IsUnique();
+
+                    b.ToTable("repair_request_attempts", (string)null);
+                });
+
+            modelBuilder.Entity("CSVC.Core.RepairRequests.RepairRequestLine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Stopped")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeviceId");
+
+                    b.HasIndex("RequestId", "DeviceId")
+                        .IsUnique();
+
+                    b.ToTable("repair_request_lines", (string)null);
+                });
+
             modelBuilder.Entity("CSVC.Core.ServiceOrders.ExportDeviceGuard", b =>
                 {
                     b.Property<Guid>("DeviceId")
@@ -6537,6 +6674,22 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasForeignKey("OpenedByAccountId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("RepairAssignedByAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("RepairAssigneeAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.RepairRequests.RepairRequestLine", null)
+                        .WithMany()
+                        .HasForeignKey("RepairRequestLineId", "DeviceId")
+                        .HasPrincipalKey("Id", "DeviceId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("CSVC.Core.Departments.DepartmentHistory", b =>
@@ -7473,6 +7626,64 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                 {
                     b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequest", null)
                         .WithMany("Lines")
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CSVC.Core.RepairRequests.RepairRequest", b =>
+                {
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("ClosedById")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedById")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.Departments.Department", null)
+                        .WithMany()
+                        .HasForeignKey("DepartmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CSVC.Core.RepairRequests.RepairRequestAttempt", b =>
+                {
+                    b.HasOne("CSVC.Core.DamageReports.DeviceDamageSession", null)
+                        .WithMany()
+                        .HasForeignKey("DamageSessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.RepairRequests.RepairRequestLine", null)
+                        .WithMany()
+                        .HasForeignKey("LineId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.ServiceOrders.ServiceOrder", "Order")
+                        .WithMany()
+                        .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Order");
+                });
+
+            modelBuilder.Entity("CSVC.Core.RepairRequests.RepairRequestLine", b =>
+                {
+                    b.HasOne("CSVC.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.RepairRequests.RepairRequest", null)
+                        .WithMany()
                         .HasForeignKey("RequestId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();

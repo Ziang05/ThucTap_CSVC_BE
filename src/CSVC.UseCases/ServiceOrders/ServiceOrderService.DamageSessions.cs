@@ -19,13 +19,18 @@ public sealed partial class ServiceOrderService
         if (session?.Id != sessionId) return;
 
         var device = await unitOfWork.Devices.GetByIdAsync(item.DeviceId, ct) ?? throw Missing("DEVICE_NOT_FOUND");
-        if (device.Condition != DeviceCondition.Damaged) return;
+        var wasDamaged = device.Condition == DeviceCondition.Damaged;
+        if (!wasDamaged && (device.Condition != DeviceCondition.Good || !session.RepairRequestLineId.HasValue
+            || !await repairAttempts.ExistsAsync(x => x.OrderId == order.Id && x.DamageSessionId == session.Id, ct)))
+            return;
 
         var closedAt = recordedAt > session.OpenedAt ? recordedAt : session.OpenedAt;
         if (receivedAt is { } received && received > closedAt) closedAt = received;
         session.ClosedAt = closedAt;
         session.ClosedByAccountId = recordedBy;
         session.Version++;
+        if (!wasDamaged) return;
+
         device.Condition = DeviceCondition.Good;
         device.Version++;
 

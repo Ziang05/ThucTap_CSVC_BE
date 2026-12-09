@@ -1,6 +1,7 @@
 using CSVC.Core.DamageReports;
 using CSVC.Core.Devices;
 using CSVC.Core.ServiceOrders;
+using CSVC.Core.RepairRequests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -13,6 +14,12 @@ public sealed class DeviceDamageSessionConfiguration : IEntityTypeConfiguration<
         b.ToTable("device_damage_sessions", t =>
         {
             t.HasCheckConstraint("ck_damage_session_version", "version > 0");
+            t.HasCheckConstraint("ck_damage_session_repair_assignment", """
+                (repair_request_line_id IS NULL AND repair_assignee_account_id IS NULL
+                    AND repair_assigned_by_account_id IS NULL AND repair_assigned_at IS NULL)
+                OR (repair_request_line_id IS NOT NULL AND repair_assignee_account_id IS NOT NULL
+                    AND repair_assigned_by_account_id IS NOT NULL AND repair_assigned_at IS NOT NULL)
+                """);
             t.HasCheckConstraint("ck_damage_session_closed", "(closed_at IS NULL) = (closed_by_account_id IS NULL) AND (closed_at IS NULL OR closed_at >= opened_at)");
         });
         b.HasKey(x => x.Id);
@@ -25,6 +32,11 @@ public sealed class DeviceDamageSessionConfiguration : IEntityTypeConfiguration<
         b.HasOne<Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Restrict);
         ReportMapping.Account(b, nameof(DeviceDamageSession.OpenedByAccountId));
         ReportMapping.Account(b, nameof(DeviceDamageSession.ClosedByAccountId));
+        ReportMapping.Account(b, nameof(DeviceDamageSession.RepairAssigneeAccountId));
+        ReportMapping.Account(b, nameof(DeviceDamageSession.RepairAssignedByAccountId));
+        b.HasIndex(x => x.RepairRequestLineId).IsUnique();
+        b.HasOne<RepairRequestLine>().WithMany().HasForeignKey(x => new { x.RepairRequestLineId, x.DeviceId })
+            .HasPrincipalKey(x => new { x.Id, x.DeviceId }).OnDelete(DeleteBehavior.Restrict);
         ReportMapping.Columns(b);
     }
 }

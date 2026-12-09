@@ -7,6 +7,7 @@ namespace CSVC.UseCases.Abstractions.Persistence;
 public interface IServiceOrderRepository : IRepository<ServiceOrder>
 {
     Task<ServiceOrder?> GetAggregateAsync(string code, bool tracked, CancellationToken ct);
+    Task<IReadOnlyList<ServiceOrder>> GetAggregatesByIdsAsync(Guid[] ids, CancellationToken ct);
     Task<HashSet<Guid>> FindHeldDeviceIdsAsync(Guid orderId, CancellationToken ct);
     void RemoveDraftItems(ServiceOrder order);
     Task<ServiceOrder?> GetByCreateRequestAsync(Guid requestId, CancellationToken ct);

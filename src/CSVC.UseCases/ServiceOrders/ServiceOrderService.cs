@@ -10,6 +10,7 @@ using CSVC.Core.Common;
 using CSVC.Core.DamageReports;
 using CSVC.UseCases.DamageReports;
 using CSVC.Core.Devices;
+using CSVC.Core.RepairRequests;
 using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.Abstractions.Persistence;
 using CSVC.UseCases.Abstractions.Security;
@@ -27,7 +28,8 @@ public sealed partial class ServiceOrderService(
     IRepository<ExportReturnSlipItem> returnItems, IRepository<ExportReturnHistory> returnHistory,
     CSVC.UseCases.Settings.IEquipmentDepartmentPolicy equipment, IRepository<CSVC.Core.DamageReports.DamageReport> damageReports, IBusinessCodeGenerator codeGenerator, IProcurementWorkflow procurement, CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow,
     IRequestAssignmentPolicy assignment, Maintenance.MaintenanceScheduleService maintenance,
-    IDamageSessionRepository damageSessions, IRepository<DamageReportDecision> damageDecisions) : IServiceOrderService
+    IDamageSessionRepository damageSessions, IRepository<DamageReportDecision> damageDecisions,
+    IRepository<RepairRequestAttempt> repairAttempts) : IServiceOrderService
 {
     public async Task<PagedResult<ServiceOrderDto>> ListAsync(ServiceOrderListQuery query, CancellationToken ct)
     {
@@ -55,7 +57,11 @@ public sealed partial class ServiceOrderService(
     public Task<ServiceOrderDto> StartSourceExecutionAsync(CreateServiceOrderRequest request, Guid sourceRequestId, CancellationToken ct)
         => CreateCoreAsync(request, sourceRequestId, ct);
 
-    private Task<ServiceOrderDto> CreateCoreAsync(CreateServiceOrderRequest request, Guid? sourceRequestId, CancellationToken ct)
+    public Task<ServiceOrderDto> StartAssignedRepairAsync(CreateServiceOrderRequest request, Guid assignedById, CancellationToken ct)
+        => CreateCoreAsync(request, null, ct, assignedById);
+
+    private Task<ServiceOrderDto> CreateCoreAsync(CreateServiceOrderRequest request, Guid? sourceRequestId, CancellationToken ct,
+        Guid? assignedById = null)
         => transaction.ExecuteAsync(async token =>
         {
             var actor = await RequireActorAsync(null, token);
@@ -83,6 +89,14 @@ public sealed partial class ServiceOrderService(
                 SourceRequestId = sourceRequestId, SourceRequestCode = sourceRequestId is null ? null : request.SourceRequestCode,
                 ExecutionStartedByAccountId = sourceRequestId is null ? null : actor, ExecutionStartedAt = sourceRequestId is null ? null : now
             };
+            if (assignedById is not null)
+            {
+                if (order.OrderType != ServiceOrderType.Repair || sourceRequestId is not null) throw Validation("Select an assigned repair.");
+                order.IsPrivate = false;
+                order.ApprovedByAccountId = assignedById;
+                order.ApprovedAt = now;
+                order.ApprovalRequestId = request.RequestId;
+            }
             var devices = await PopulateItemsAsync(order, request.Items, sourceRequestId is null, token);
             await orders.AddAsync(order, token);
             if (request.SourceRequestCode is not null && order.OrderType != ServiceOrderType.Repair) throw Validation("Use a Repair order for the source repair or upgrade request.");
@@ -101,16 +115,20 @@ public sealed partial class ServiceOrderService(
                 }
                 await procurement.AttachAsync(request.SourceRequestCode, RequestDocumentKind.Repair, order.DisplayCode, Guid.Empty,
                     sourceBindings, actor, token);
+            }
+            if (sourceRequestId is not null || assignedById is not null)
+            {
                 foreach (var item in order.Items)
                 {
                     if (await guards.ExistsAsync(g => g.DeviceId == item.DeviceId, token)) throw Busy();
                     await holds.AddAsync(new ServiceOrderDeviceHold { DeviceId = item.DeviceId, ServiceOrderId = order.Id,
-                        ServiceOrderItemId = item.Id, HeldByAccountId = actor, HeldAt = now }, token);
+                        ServiceOrderItemId = item.Id, HeldByAccountId = assignedById ?? actor, HeldAt = now }, token);
                     item.ExecutionStatus = ServiceItemStatus.InProgress; item.Version++;
                     await AuditAsync(order, request.RequestId, actor, "HOLD_ACQUIRED", null, item, null, token);
                 }
                 order.Status = ServiceWorkflowStatus.InProgress; order.Version++;
-                await AuditAsync(order, request.RequestId, actor, "SOURCE_EXECUTION_STARTED", null, null, null, token);
+                var action = assignedById is null ? "SOURCE_EXECUTION_STARTED" : "ASSIGNED_REPAIR_STARTED";
+                await AuditAsync(order, request.RequestId, actor, action, null, null, null, token);
             }
             return ToDto(order, await AccountCodesAsync([order], token));
         }, ct);
@@ -395,16 +413,25 @@ public sealed partial class ServiceOrderService(
                 maintenancePeriodStatus = item?.MaintenancePeriod?.Status.ToString(), relatedExportSlipCode = cause?.DisplayCode, cancelReason = order.CancelReason })
         }, ct);
 
+    private async Task RequireAssignedRepairOwnerAsync(ServiceOrder order, CancellationToken ct)
+    {
+        if (order.CreatedByAccountId != current.AccountId
+            && await repairAttempts.ExistsAsync(x => x.OrderId == order.Id, ct))
+            throw Forbidden();
+    }
+
     private async Task<ServiceOrder> LoadAsync(string code, bool tracked, CancellationToken ct, bool review = false)
     {
         var order = await orders.GetAggregateAsync(Code(code), tracked, ct) ?? throw Missing("SERVICE_ORDER_NOT_FOUND");
         if (order.IsPrivate && order.CreatedByAccountId != current.AccountId) throw Missing("SERVICE_ORDER_NOT_FOUND");
+        if (tracked) await RequireAssignedRepairOwnerAsync(order, ct);
         if (tracked && !review) await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, current.AccountId!.Value, ct, allowClosed: true);
         return order;
     }
     private async Task<ServiceOrder> LoadExportAsync(string code, bool tracked, CancellationToken ct, bool review = false)
     {
         var order = await orders.GetByExportCodeAsync(Code(code), tracked, ct) ?? throw Missing("EXPORT_SLIP_NOT_FOUND");
+        if (tracked) await RequireAssignedRepairOwnerAsync(order, ct);
         if (tracked && !review) await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, current.AccountId!.Value, ct, allowClosed: true);
         return order;
     }

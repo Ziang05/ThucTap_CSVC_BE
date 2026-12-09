@@ -19,6 +19,9 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
 
     public Task<ServiceOrder?> GetAggregateAsync(string code, bool tracked, CancellationToken ct)
         => Aggregate(tracked).SingleOrDefaultAsync(x => x.DisplayCode == code, ct);
+    public async Task<IReadOnlyList<ServiceOrder>> GetAggregatesByIdsAsync(Guid[] ids, CancellationToken ct)
+        => await Aggregate(false).Where(x => ids.Contains(x.Id)).ToListAsync(ct);
+
     public Task<HashSet<Guid>> FindHeldDeviceIdsAsync(Guid orderId, CancellationToken ct)
         => (from item in _context.ServiceOrderItems
             join order in _context.ServiceOrders on item.ServiceOrderId equals order.Id
