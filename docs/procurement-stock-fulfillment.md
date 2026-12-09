@@ -1,6 +1,6 @@
 # Đáp ứng yêu cầu mua sắm từ kho — API Phase 1
 
-Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 đã nối giao diện checkbox và tạo task kèm phân công vào API split; các màn hình đáp ứng, tổng quan theo dòng và lập phiếu chung thuộc Phase 3–5.
+Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 đã nối giao diện checkbox và tạo task kèm phân công vào API split. Phase 3 bổ sung giao diện đáp ứng và thiết bị đã nhập; tổng quan theo dòng và lập phiếu chung thuộc Phase 4–5.
 
 ## Chia dòng nguyên vẹn và phân công
 
@@ -46,6 +46,18 @@ Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Document
 - Không sửa khi có chứng từ mở hoặc đã thực hiện cấp phát/xuất dùng. Sau phiếu nhập Completed có thể sửa trong giới hạn không làm dư lượng cần mua.
 - Chỉ giữ chỗ khi PUT thành công; mở form/checkbox chưa lưu không giữ chỗ.
 - Kho đủ nhưng người dùng chọn lấy ít hơn vẫn được theo dõi mua phần còn lại.
+
+### Giao diện chi tiết task — Phase 3
+
+- Task mua sắm dùng bảng **Chọn → Tên thiết bị/vật tư → Yêu cầu → Tồn kho → Đáp ứng → Cần mua mới → Đã nhập**. Các số lượng dùng response `/stock`; Cần mua mới lấy `remainingPurchaseQuantity`, không suy ra từ tồn kho.
+- Nhân viên được giao task bấm dấu **+** tại dòng cần chỉnh. Với thiết bị, chọn theo mã/tên/serial, có phân trang và giữ lựa chọn khi đổi trang/từ khóa. Mã đã chọn ở dòng khác không được chọn lại.
+- Với vật tư, chỉ nhập lượng đáp ứng. Đọc `decimalPlaces` của danh mục để giới hạn bước nhập và độ chính xác. Giới hạn dùng tổng lượng khả dụng của các dòng cùng danh mục trừ lựa chọn đã lưu ở các dòng khác, đồng thời không vượt tồn và nhu cầu chưa nhập.
+- Mỗi lần lưu gửi đủ các dòng thiết bị/vật tư. Dòng khác giữ lựa chọn đã lưu; dòng chưa xác nhận gửi lượng 0. Dòng dịch vụ không tham gia kế hoạch. Mở form hoặc tích chọn chưa giữ chỗ; PUT thành công mới xác nhận và giữ chỗ toàn bộ kế hoạch.
+- Chỉ nhân viên được giao được sửa, khi nguồn sẵn sàng và không có chứng từ chặn. Quản lý xem số liệu; tài khoản đơn vị không gọi endpoint tồn kho. Các thao tác lập chứng từ/theo dõi của task cần kế hoạch đã xác nhận.
+- Version hoặc tồn thay đổi do thao tác khác: giữ lựa chọn đang nhập để người dùng kiểm tra, khóa lưu, tải lại và yêu cầu đóng/chọn lại. Nếu lưu thành công nhưng tải lại lỗi, không gửi lại lệnh lưu; có nút tải lại dữ liệu. Thử lại cùng lệnh chưa thay đổi giữ `requestId`.
+- Bảng **Thiết bị đã nhập** đọc riêng `/received-devices`, hiển thị dòng nguồn, serial, phiếu nhập, ngày nhập và trạng thái giao nhận. Liên kết phiếu nhập theo quyền truy cập màn chứng từ hiện có; thiết bị tồn chọn đáp ứng không xuất hiện trong bảng này.
+- Sau lưu hoặc thay đổi chứng từ, làm mới số lượng, danh sách thiết bị đã nhập, bộ chọn thiết bị và lịch sử. Lịch sử lưu đáp ứng hiển thị lượng/mã thiết bị theo dòng. Form nhập thiết bị hiện có lấy `purchaseTargetQuantity` làm giới hạn tổng nhập của dòng, trừ các đợt đã Completed.
+- Luồng sửa chữa và phiếu cũ chưa chia giữ giao diện cũ. Các nút lập phiếu từ checkbox và gộp nhiều task triển khai tiếp ở Phase 5.
 
 ## Dữ liệu số lượng
 

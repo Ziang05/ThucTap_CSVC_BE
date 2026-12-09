@@ -2,6 +2,8 @@
 
 > Cập nhật ngày 09/12/2026: giao diện Phase 2 đã gộp chia task mua sắm và phân công bằng API của [Phase 1](procurement-stock-fulfillment.md). Task đã xác nhận kế hoạch đáp ứng dùng số đã chọn kho thay vì tự động dùng toàn bộ tồn.
 
+> Phase 3: chi tiết task mua sắm hiển thị bảng nhu cầu với Đáp ứng/Cần mua mới/Đã nhập; dấu **+** chọn thiết bị cụ thể hoặc số lượng vật tư để giữ chỗ cho đúng đơn vị nhận. Có thêm bảng thiết bị nhập mới đã hoàn tất và liên kết phiếu nhập. Xem [giao diện đáp ứng Phase 3](procurement-stock-fulfillment.md#giao-diện-chi-tiết-task--phase-3).
+
 Yêu cầu mua sắm/sửa chữa được lập tại PMMS. PMQTTB kế thừa yêu cầu để theo dõi và giao nhân viên QTTB xử lý. Hiện nguồn PMMS vẫn là giả lập, chưa có API thật.
 
 ## Phiếu yêu cầu và task xử lý (cập nhật 09/12/2026)
