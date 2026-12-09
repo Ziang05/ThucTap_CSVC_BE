@@ -1,6 +1,6 @@
 # Đáp ứng yêu cầu mua sắm từ kho — API Phase 1
 
-Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`; các màn hình và thao tác lập phiếu chung thuộc các phase sau.
+Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 đã nối giao diện checkbox và tạo task kèm phân công vào API split; các màn hình đáp ứng, tổng quan theo dòng và lập phiếu chung thuộc Phase 3–5.
 
 ## Chia dòng nguyên vẹn và phân công
 
