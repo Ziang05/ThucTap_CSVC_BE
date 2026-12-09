@@ -9,7 +9,7 @@ namespace CSVC.UseCases.Materials;
 
 public sealed class MaterialWorkflow(IMaterialStore store, IRepository<MaterialItem> materials, IRepository<MaterialUnit> units,
     IRepository<MaterialLocation> locations, IRepository<MaterialWarehouse> warehouses, IRepository<MaterialBalance> balances,
-    IRepository<ProcurementRequestEvent> requestEvents) : IMaterialWorkflow
+    IRepository<ProcurementRequestEvent> requestEvents, IRepository<ProcurementStockReservation> stockReservations) : IMaterialWorkflow
 {
     public async Task<IReadOnlyList<ProcurementStockLine>> RequestStockAsync(ProcurementRequest request, Guid departmentId, CancellationToken ct)
     {
@@ -20,12 +20,42 @@ public sealed class MaterialWorkflow(IMaterialStore store, IRepository<MaterialI
         var resolved = await ResolveMaterialsAsync(request, ct);
         var inventory = await balances.FindAsync(b => locationIds.Contains(b.LocationId) && b.Quantity > 0, ct);
         var remaining = inventory.ToDictionary(b => (b.MaterialId, b.LocationId), b => b.Quantity);
+        // Material commitments are reserved by catalog across active QTTB locations.
+        // The owner can consume its commitment; other tasks and ordinary issues cannot.
+        foreach (var group in (await stockReservations.FindAsync(r => r.MaterialId != null && r.RequestId != request.Id, ct)).GroupBy(r => r.MaterialId!.Value))
+        {
+            var reserved = group.Sum(r => r.Quantity - r.ConsumedQuantity);
+            foreach (var balance in inventory.Where(b => b.MaterialId == group.Key).OrderByDescending(b => b.Quantity).ThenBy(b => locationCodes[b.LocationId], StringComparer.Ordinal))
+            {
+                var key = (balance.MaterialId, balance.LocationId);
+                var take = Math.Min(reserved, remaining[key]); remaining[key] -= take; reserved -= take;
+                if (reserved == 0) break;
+            }
+        }
+        // Allocate the owner's confirmed quantities to their lines first. An earlier
+        // unfulfilled line of the same catalog must not consume a later line's commitment.
+        var ownedPositions = new Dictionary<Guid, List<ProcurementStockPosition>>();
+        foreach (var reservation in await stockReservations.FindAsync(r => r.RequestId == request.Id && r.MaterialId != null && r.Quantity > r.ConsumedQuantity, ct))
+        {
+            var needed = reservation.Quantity - reservation.ConsumedQuantity;
+            var positions = new List<ProcurementStockPosition>();
+            foreach (var balance in inventory.Where(b => b.MaterialId == reservation.MaterialId).OrderByDescending(b => b.Quantity).ThenBy(b => locationCodes[b.LocationId], StringComparer.Ordinal))
+            {
+                var key = (balance.MaterialId, balance.LocationId);
+                var take = Math.Min(needed, remaining[key]);
+                if (take <= 0) continue;
+                positions.Add(new(locationCodes[balance.LocationId], take));
+                remaining[key] -= take; needed -= take;
+                if (needed == 0) break;
+            }
+            ownedPositions[reservation.RequestLineId] = positions;
+        }
         var result = new List<ProcurementStockLine>();
         foreach (var line in request.Lines.Where(l => l.Kind == ProcurementLineKind.Material).OrderBy(l => l.SourceLineCode, StringComparer.Ordinal))
         {
             var item = resolved[line.SourceLineCode];
-            var positions = new List<ProcurementStockPosition>();
-            var needed = line.Quantity;
+            var positions = ownedPositions.GetValueOrDefault(line.Id) ?? [];
+            var needed = line.Quantity - positions.Sum(p => p.Quantity);
             if (item is not null)
                 foreach (var balance in inventory.Where(b => b.MaterialId == item.Id).OrderByDescending(b => b.Quantity).ThenBy(b => locationCodes[b.LocationId], StringComparer.Ordinal))
                 {
@@ -37,7 +67,8 @@ public sealed class MaterialWorkflow(IMaterialStore store, IRepository<MaterialI
                     if (needed == 0) break;
                 }
             result.Add(new(line.SourceLineCode, line.Description, line.CategoryCode, line.Quantity, line.Quantity - needed, needed)
-                { MaterialCode = item?.Code, CatalogMissing = item is null, Positions = positions,
+                { MaterialCode = item?.Code, CatalogMissing = item is null,
+                    Positions = positions.GroupBy(p => p.LocationCode).Select(g => new ProcurementStockPosition(g.Key, g.Sum(p => p.Quantity))).ToArray(),
                     StockQuantity = item is null ? 0 : inventory.Where(b => b.MaterialId == item.Id).Sum(b => b.Quantity) });
         }
         return result;

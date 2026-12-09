@@ -6,6 +6,16 @@ namespace CSVC.API.Controllers;
 [Route("api/v1/procurement-requests")]
 public sealed class ProcurementRequestsController(IProcurementRequestService service) : AuthenticatedApiControllerBase
 {
+    [HttpGet("task-lines")]
+    public async Task<IActionResult> TaskLines([FromQuery] ProcurementTaskLineQuery query, CancellationToken ct) => Ok(await service.TaskLinesAsync(query, ct));
+    [HttpPut("{code}/stock-fulfillment")]
+    public async Task<IActionResult> StockFulfillment(string code, SaveStockFulfillment input, CancellationToken ct)
+    { await service.SaveStockFulfillmentAsync(code, input, ct); return NoContent(); }
+    [HttpGet("{code}/stock-devices")]
+    public async Task<IActionResult> StockDevices(string code, [FromQuery] string sourceLineCode, [FromQuery] ProcurementDeviceQuery query, CancellationToken ct)
+        => Ok(await service.StockDevicesAsync(code, sourceLineCode, query, ct));
+    [HttpGet("{code}/received-devices")]
+    public async Task<IActionResult> ReceivedDevices(string code, CancellationToken ct) => Ok(await service.ReceivedDevicesAsync(code, ct));
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] ProcurementQuery query, CancellationToken ct) => Ok(await service.ListAsync(query, ct));
     [HttpGet("{code}")]

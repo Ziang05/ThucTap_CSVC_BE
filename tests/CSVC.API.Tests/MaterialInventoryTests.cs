@@ -338,10 +338,13 @@ public sealed class MaterialInventoryTests
             Assert.Null(completed.ReceivedAt);
             Assert.Null(completed.ReceivedByAccountId);
             Assert.Equal(MaterialDocumentStatus.AwaitingReceipt, (await db.Set<MaterialDocument>().AsNoTracking().SingleAsync(d => d.Code == mixed)).Status);
+            var linkedLines = await db.Set<MaterialDocumentLine>().Where(l => db.Set<MaterialDocument>().Any(d => d.Id == l.DocumentId && d.Code == mixed)).ToArrayAsync();
+            Assert.All(linkedLines, l => Assert.NotNull(l.ProcurementRequestLineId));
             Assert.Equal(15, (await db.Set<MaterialBalance>().SingleAsync()).Quantity);
             Assert.Equal(3, await db.Set<MaterialLedgerEntry>().CountAsync());
             Assert.Single(await db.Set<MaterialDocumentHistory>().Where(h => h.DocumentId == completed.Id && h.Action == "RECEIPT_STEP_REMOVED").ToListAsync());
             await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE material_documents SET reason = 'Changed' WHERE code = {ordinary}"));
+            await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE material_document_lines SET condition_note = 'Changed' WHERE document_id IN (SELECT id FROM material_documents WHERE code = {mixed})"));
         });
     }
     [PostgreSqlFact]

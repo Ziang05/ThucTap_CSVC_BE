@@ -390,10 +390,11 @@ public sealed class InventoryApiTests
         public required List<Guid> DeviceIds { get; init; }
         public static async Task<Fixture> CreateAsync()
         {
-            var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("CSVC_POSTGRES_TEST_CONNECTION")); await admin.OpenAsync();
+            var adminConnectionString = Environment.GetEnvironmentVariable("CSVC_POSTGRES_TEST_CONNECTION")!;
+            var admin = new NpgsqlConnection(adminConnectionString); await admin.OpenAsync();
             var database = "csvc_inventory_" + Guid.NewGuid().ToString("N");
             await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin)) await create.ExecuteNonQueryAsync();
-            var connection = new NpgsqlConnectionStringBuilder(admin.ConnectionString) { Database = database, Pooling = false }.ConnectionString;
+            var connection = new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = database, Pooling = false }.ConnectionString;
             var host = new AccountApiTestHost(connection);
             try
             {

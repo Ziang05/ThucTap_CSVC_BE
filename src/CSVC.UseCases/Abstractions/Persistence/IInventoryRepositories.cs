@@ -16,6 +16,8 @@ namespace CSVC.UseCases.Abstractions.Persistence;
 
 public interface IDeviceRepository : IRepository<Device>
 {
+    Task<PagedResult<CSVC.UseCases.ProcurementRequests.ProcurementDeviceOption>> ProcurementOptionsAsync(Guid departmentId, Guid requestId,
+        IReadOnlyList<string> selectedCodes, IReadOnlyList<string> excludedCodes, string categoryCode, CSVC.UseCases.ProcurementRequests.ProcurementDeviceQuery query, CancellationToken ct);
     Task<IReadOnlyDictionary<string, int>> AvailableStockByCategoryAsync(Guid departmentId, CancellationToken cancellationToken = default);
     Task<PagedResult<BorrowedDeviceDto>> BorrowedAsync(BorrowedDeviceListQuery query, Guid borrowerDepartmentId, DateTimeOffset now, CancellationToken cancellationToken = default);
     Task<PagedResult<LoanDeviceOptionDto>> LoanOptionsAsync(LoanDeviceOptionsQuery query, Guid borrowerDepartmentId, CancellationToken cancellationToken = default);
@@ -40,6 +42,7 @@ public interface IDeviceHistoryRepository : IRepository<DeviceHistory>
 }
 public interface IDeviceOperationHoldRepository
 {
+    Task<bool> IsProcurementReservedAsync(Guid deviceId, CancellationToken cancellationToken = default);
     Task<bool> ExistsForDeviceAsync(Guid deviceId, CancellationToken cancellationToken = default);
     Task<bool> IsOwnedByAsync(string deviceCode, DeviceOperationKind operationKind, Guid operationId, CancellationToken cancellationToken = default);
     Task<bool> TryAcquireAsync(DeviceOperationHold hold, CancellationToken cancellationToken = default);

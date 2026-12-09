@@ -74,6 +74,7 @@ public sealed class MaterialInventoryConfiguration : IEntityTypeConfiguration<Ma
         Base(b, "material_document_lines"); b.HasAlternateKey(x => new { x.Id, x.DocumentId }); b.HasIndex(x => new { x.DocumentId, x.LineNo }).IsUnique();
         b.Property(x => x.Quantity).HasPrecision(18, 3); b.Property(x => x.Condition).HasConversion<string>().HasMaxLength(16);
         b.Property(x => x.ConditionNote).HasMaxLength(1000); b.Property(x => x.SourceLineCode).HasMaxLength(64); b.Property(x => x.LotOrSerial).HasMaxLength(100);
+        b.HasOne<ProcurementRequestLine>().WithMany().HasForeignKey(x => x.ProcurementRequestLineId).OnDelete(DeleteBehavior.Restrict);
         b.Property(x => x.MaterialCodeSnapshot).HasMaxLength(32); b.Property(x => x.MaterialNameSnapshot).HasMaxLength(200);
         b.Property(x => x.UnitCodeSnapshot).HasMaxLength(32); b.Property(x => x.UnitNameSnapshot).HasMaxLength(200);
         b.HasOne<MaterialItem>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);

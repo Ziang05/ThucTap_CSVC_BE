@@ -31,7 +31,9 @@ public sealed class SimulatedPmmsSource : IPmmsRequestSource
             if (line.Kind == ProcurementLineKind.Equipment && (line.Quantity != decimal.Truncate(line.Quantity) || line.Quantity > 200)) throw Invalid("Equipment quantities must be whole numbers up to 200.");
             if (payload.RequestType == ProcurementRequestType.Repair && (line.Kind != ProcurementLineKind.Equipment || line.Quantity != 1)) throw Invalid("Each repair line describes one target device.");
             lines.Add(new() { SourceLineCode = Code(line.SourceLineCode), Kind = line.Kind, Description = TextNormalization.Name(line.Description),
-                Quantity = line.Quantity, Unit = TextNormalization.Name(line.Unit), CategoryCode = OptionalCode(line.CategoryCode), DeviceCode = OptionalCode(line.DeviceCode),
+                Quantity = line.Quantity, Unit = TextNormalization.Name(line.Unit),
+                CategoryCode = OptionalCode(line.Kind == ProcurementLineKind.Material ? line.MaterialCode ?? line.CategoryCode : line.CategoryCode),
+                MaterialCode = OptionalCode(line.MaterialCode), DeviceCode = OptionalCode(line.DeviceCode),
                 DamageReportCode = OptionalCode(line.DamageReportCode), Specialization = line.Specialization });
         }
         if (lines.Select(l => l.SourceLineCode).Distinct().Count() != lines.Count) throw Invalid("Source line codes must be unique.");
