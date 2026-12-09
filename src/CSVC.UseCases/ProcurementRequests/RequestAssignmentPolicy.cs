@@ -56,6 +56,8 @@ public sealed class RequestAssignmentPolicy(IProcurementRequestRepository reques
     public async Task RequireMaterialAsync(MaterialDocument document, Guid actorId, CancellationToken ct)
     {
         await RequireIdAsync(document.ProcurementRequestId, actorId, ct);
+        foreach (var link in await links.FindAsync(l => l.DocumentCode == document.Code && (l.Kind == RequestDocumentKind.MaterialReceipt || l.Kind == RequestDocumentKind.MaterialIssue), ct))
+            if (link.RequestId != document.ProcurementRequestId) await RequireIdAsync(link.RequestId, actorId, ct);
         if (document.ServiceOrderId is { } serviceId)
         {
             var service = await services.GetByIdAsync(serviceId, ct);

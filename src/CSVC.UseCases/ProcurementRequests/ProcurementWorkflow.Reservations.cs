@@ -36,8 +36,10 @@ public sealed partial class ProcurementWorkflow
         await stockReservations.DeleteRangeAsync(reservations, ct);
     }
 
-    public async Task RequireMaterialReservationsAsync(MaterialDocument document, CancellationToken ct)
+    public async Task RequireMaterialReservationsAsync(MaterialDocument document, CancellationToken ct, Guid? replacingPlanForTask = null)
     {
+        if (replacingPlanForTask is not null && replacingPlanForTask != document.ProcurementRequestId)
+            throw Invalid("The replacement plan must belong to its source task.");
         if (document.Kind is not (MaterialDocumentKind.Issue or MaterialDocumentKind.Adjustment)) return;
         var warehouseIds = (await materialWarehouses.FindAsync(w => w.DepartmentId == document.DepartmentId && w.Status == EntityStatus.Active, ct)).Select(w => w.Id).ToArray();
         var locationIds = (await materialLocations.FindAsync(l => warehouseIds.Contains(l.WarehouseId) && l.Status == EntityStatus.Active, ct)).Select(l => l.Id).ToArray();
@@ -46,8 +48,13 @@ public sealed partial class ProcurementWorkflow
             var consumed = document.Kind == MaterialDocumentKind.Issue ? group.Sum(l => l.Quantity) : Math.Max(-group.Sum(l => l.Quantity), 0);
             if (consumed == 0) continue;
             var total = (await materialBalances.FindAsync(b => b.MaterialId == group.Key && locationIds.Contains(b.LocationId), ct)).Sum(b => b.Quantity);
-            var reserved = (await stockReservations.FindAsync(r => r.MaterialId == group.Key && r.RequestId != document.ProcurementRequestId, ct))
-                .Sum(r => r.Quantity - r.ConsumedQuantity);
+            var sourceIds = group.Where(l => l.ProcurementRequestLineId != null).Select(l => l.ProcurementRequestLineId!.Value).ToArray();
+            var reservations = await stockReservations.FindAsync(r => r.MaterialId == group.Key, ct);
+            var owned = replacingPlanForTask is { } taskId
+                ? reservations.Where(r => r.RequestId == taskId).Sum(r => r.Quantity - r.ConsumedQuantity)
+                : reservations.Where(r => sourceIds.Contains(r.RequestLineId)).Sum(r => Math.Min(r.Quantity - r.ConsumedQuantity,
+                    group.Where(l => l.ProcurementRequestLineId == r.RequestLineId).Sum(l => l.Quantity)));
+            var reserved = reservations.Sum(r => r.Quantity - r.ConsumedQuantity) - owned;
             if (consumed > total - reserved)
                 throw Conflict("MATERIAL_STOCK_RESERVED", "Some material stock is committed to other tasks; the available balance cannot cover this operation.");
         }

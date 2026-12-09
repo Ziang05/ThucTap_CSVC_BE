@@ -1,6 +1,6 @@
-# Đáp ứng yêu cầu mua sắm từ kho — API Phase 1
+# Đáp ứng và chứng từ yêu cầu mua sắm — API và giao diện
 
-Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 đã nối giao diện checkbox và tạo task kèm phân công vào API split. Phase 3 bổ sung giao diện đáp ứng và thiết bị đã nhập; Phase 4 nối tổng quan theo dòng và bộ lọc. Lập phiếu chung từ các dòng được chọn thuộc Phase 5.
+Cập nhật 09/12/2026. Backend/API làm nền cho kế hoạch trong `Documents/docs/plan/procurement-task-allocation-and-fulfillment-plan.md`. Phase 2 gộp tạo task/phân công; Phase 3 bổ sung đáp ứng và thiết bị đã nhập; Phase 4 nối tổng quan theo dòng; Phase 5 tạo chứng từ chung từ các dòng được chọn.
 
 ## Chia dòng nguyên vẹn và phân công
 
@@ -125,6 +125,64 @@ Item gồm `sourceLineCode`, `deviceCode`, `name`, `serialNumber`, `receiptCode`
 
 Chỉ trả thiết bị nhập mới từ phiếu nhập Completed đúng task/dòng, không lẫn thiết bị tồn được chọn. `receiptPath` mở `/receipts?code=...`. Thiết bị vẫn xuất hiện trong lịch sử nhập sau khi cấp phát.
 
+## Lập chứng từ từ các dòng được chọn — Phase 5
+
+Hai màn hình dùng chung nút **Tạo phiếu nhập** và **Tạo phiếu cấp phát**: bảng nhu cầu trong chi tiết task và tổng quan task theo dòng. Các dòng được chọn phải cùng loại Thiết bị/Vật tư và cùng đơn vị nhận. Nhân viên phải đang phụ trách mọi task được chọn, task đã xác nhận kế hoạch đáp ứng và không bị đóng/đối chiếu. Backend đọc lại nguồn để xác minh; không nhận đơn vị nhận hay danh mục do client tự khai.
+
+`POST /api/v1/procurement-requests/documents/preview` nhận:
+
+```json
+{
+  "kind": "EquipmentReceipt",
+  "lines": [
+    { "taskCode": "TASK-A", "sourceLineCode": "L1", "version": 4 },
+    { "taskCode": "TASK-B", "sourceLineCode": "L1", "version": 7 }
+  ]
+}
+```
+
+Trả đơn vị nhận, cờ sử dụng nội bộ QTTB và từng dòng với version, mô tả, đơn vị tính, `quantityLimit`, danh mục, độ chính xác vật tư, thiết bị/vị trí xuất phù hợp. Xem trước không tạo chứng từ hay giữ chỗ thêm. Các mã `L1` giống nhau vẫn thuộc hai dòng khác nhau vì luôn đi kèm mã task.
+
+`POST /api/v1/procurement-requests/documents` tạo đúng một chứng từ, ví dụ nhập thiết bị chung:
+
+```json
+{
+  "requestId": "<uuid>",
+  "kind": "EquipmentReceipt",
+  "reason": "Nhập thiết bị cho các dòng được chọn",
+  "supplierCode": "NCC01",
+  "deliveryDate": "2026-12-09",
+  "deliveryBatch": "1",
+  "lines": [
+    { "taskCode": "TASK-A", "sourceLineCode": "L1", "version": 4, "quantity": 1,
+      "devices": [{ "name": "Máy in A", "serialNumber": "SER-A" }] },
+    { "taskCode": "TASK-B", "sourceLineCode": "L1", "version": 7, "quantity": 1,
+      "devices": [{ "name": "Máy in B", "serialNumber": "SER-B" }] }
+  ]
+}
+```
+
+Trả `200 { kind, documentCode, path }` để mở màn chứng từ hiện có. `requestId` bắt buộc khác Guid.Empty. Lưu chứng từ, chuyển giữ chỗ, liên kết nguồn, tăng version và lịch sử trong cùng inventory transaction. Gửi lại cùng lệnh/actor trả đúng chứng từ đã tạo; đổi nội dung/actor với cùng mã lệnh trả `IDEMPOTENCY_CONFLICT`. Task thay đổi trả `VERSION_CONFLICT`; không tạo một phần phiếu khi một dòng không hợp lệ.
+
+| `kind` | Nội dung theo dòng | Quy trình sau tạo |
+| --- | --- | --- |
+| `EquipmentReceipt` | `quantity` nguyên dương, một phần hoặc toàn bộ Còn; `devices` có đúng số phần tử, gồm tên và tùy chọn mã/serial. Mã trống được tự sinh. | Phiếu nhập PendingApproval; quản lý duyệt, nhân viên hoàn tất nhập về QTTB. |
+| `MaterialReceipt` | `quantity` dương, không vượt Còn và đúng độ chính xác đơn vị; `devices: []`; tùy chọn `locationCode`, trống dùng kho mặc định QTTB. | Phiếu nhập vật tư Ready; nhân viên ghi sổ. |
+| `EquipmentAllocation` | Mỗi dòng cấp đủ số lượng yêu cầu của chính dòng đó; `devices: []`. Backend lấy đúng thiết bị được chọn đáp ứng và thiết bị nhập Completed của dòng. Header cần `responsibleAccountCode` thuộc đơn vị nhận. | Phiếu cấp phát Approved chờ đơn vị nhận xác nhận thực nhận. Nếu QTTB tự yêu cầu, ghi nhận một đợt sử dụng nội bộ, trả loại `InternalUse`. |
+| `MaterialIssue` | Mỗi dòng xuất đủ lượng yêu cầu, `devices: []`. Backend chọn các vị trí còn lượng phù hợp sau khi trừ cam kết của các dòng/task khác. | Phiếu xuất dùng Ready; ghi sổ chuyển AwaitingReceipt, đơn vị nhận xác nhận Completed. |
+
+- Header chung có `reason`, tùy chọn `reference`/`notes`. Nhập thiết bị cần nhà cung cấp, ngày/đợt giao; nhập vật tư giữ nhà cung cấp tùy chọn theo API hiện có. Mỗi phiếu thiết bị tối đa 200 thiết bị, mỗi lệnh tối đa 100 dòng nguồn; có thể nhập nhiều đợt.
+- Phiếu nhập chỉ giới hạn theo các dòng được chọn. Không tạo thêm phiếu nhập cho dòng có phiếu nhập đang mở; hoàn tất/hủy phiếu trước khi lập đợt tiếp theo. Chỉ chứng từ nhập đã Completed/ghi sổ tăng Đã nhập; phiếu hủy hoặc đang chờ không tăng số này.
+- Chi tiết task vẫn có **Theo dõi mua sắm** khi đã xác nhận kế hoạch, còn lượng cần mua và chưa có chứng từ đang xử lý/đã thực hiện. Thao tác này dùng luồng theo dõi hiện có; việc lập phiếu thực hiện qua các dòng được chọn.
+- Dòng cấp phát cần đủ lượng đáp ứng + nhập đã hoàn tất, chưa có phiếu cấp phát/xuất dùng đang xử lý hoặc đã thực hiện. Các dòng còn lại của task không cần đủ hàng. Đã cấp dòng A vẫn được nhập/cấp dòng B sau đó, task chỉ hoàn tất khi mọi dòng giao nhận đủ.
+- Giữ chỗ thiết bị chuyển từ Procurement sang Transfer trong cùng transaction. Hủy phiếu cấp phát hợp lệ khôi phục giữ chỗ cho từng task/dòng; giao nhận hoàn tất tiêu thụ cam kết. Sử dụng nội bộ QTTB cũng xử lý cả đợt nguyên tử và có lịch sử riêng từng thiết bị.
+- Chứng từ chung có một `procurement_document_links` cho mỗi task; bindings thiết bị luôn chứa task + dòng. Dòng vật tư lưu `ProcurementRequestLineId` trỏ đúng dòng nguồn. Truy vấn chứng từ vật tư của task lọc theo ID này, nên không trộn hai dòng cùng mã `L1`. Header `ProcurementRequestId` giữ một nguồn đại diện để tương thích; kiểm tra quyền, ghi sổ, giao nhận và cập nhật task phải xét toàn bộ liên kết/dòng nguồn.
+- Các lần cấp phát riêng của một task được tổng hợp theo lượng trên từng dòng, không dùng một phiếu bất kỳ để đánh dấu cả task đã nhận đủ. Xác nhận thực nhận thiết bị trong task xử lý từng phiếu chờ; phiếu chung hoàn tất sẽ cập nhật mọi task liên quan. Cấp phát không làm giảm Đã nhập.
+- Phiếu đã liên kết nguồn không sửa lại nội dung trực tiếp. Hủy phiếu chưa thực hiện rồi lập bản thay thế để bảo toàn phạm vi; phiếu đã ghi sổ/giao nhận tiếp tục quy trình hoàn trả/điều chỉnh hiện có.
+- Sau tạo thành công, frontend mở chứng từ và làm mới chi tiết/tổng quan/tồn/thiết bị đã nhập/lịch sử. Không tự gửi lại lệnh tạo khi tải lại lỗi. Bản xem trước dừng refetch khi bắt đầu tạo để không kiểm tra lại version cũ sau khi lệnh đã thành công.
+
+Các lỗi thường gặp: `SOURCE_REQUEST_NOT_READY`, `SOURCE_RECEIPT_NOT_COMPLETED`, `SOURCE_DOCUMENT_ALREADY_EXISTS`, `SOURCE_STOCK_INSUFFICIENT`, `SOURCE_STOCK_CHANGED`, `MATERIAL_STOCK_RESERVED`, `DEVICE_BUSY`, `VERSION_CONFLICT`, `IDEMPOTENCY_CONFLICT` và validation khi khác loại/đơn vị hoặc vượt số lượng.
+
 ## Version, chống lặp và lỗi
 
 Split/stock-fulfillment nhận requestId khác Guid.Empty, version, command hash và actor. Gửi lại đúng lệnh/actor trả thành công mà không nhân đôi; cùng requestId khác nội dung/actor trả 409 IDEMPOTENCY_CONFLICT. Version cũ trả 409 VERSION_CONFLICT.
@@ -135,6 +193,6 @@ Các lỗi khác: SOURCE_LINE_ALREADY_ASSIGNED, DEVICE_BUSY, MATERIAL_STOCK_RESE
 
 Migration `20261209073151_ProcurementStockFulfillment` thêm thời điểm xác nhận kế hoạch, lượng đáp ứng, bảng cam kết và tham chiếu dòng yêu cầu ở chứng từ vật tư. Backfill dòng task về dòng cha và dòng chứng từ vật tư về dòng yêu cầu khi có tham chiếu hợp lệ; không suy ra lượng chọn kho hoặc tạo hold cho dữ liệu cũ.
 
-Uniqueness liên kết chứng từ đổi thành `(kind, document_code, request_id)` để chuẩn bị phiếu nhiều task. Các bước cấp quyền/đồng bộ trạng thái kiểm tra mọi liên kết, không chỉ liên kết đầu tiên. API tạo phiếu chung và UI được triển khai ở Phase 5.
+Uniqueness liên kết chứng từ là `(kind, document_code, request_id)`, phục vụ phiếu nhiều task ở Phase 5. Các bước cấp quyền/đồng bộ trạng thái kiểm tra mọi liên kết, không chỉ liên kết đầu tiên. Phase 5 dùng schema Phase 1, không thêm migration.
 
 Không hạ migration tùy tiện sau khi đã dùng kế hoạch hoặc chứng từ nhiều task: downgrade mất kế hoạch và index cũ không chấp nhận phiếu nhiều task. Khôi phục bằng bản sao trước nâng cấp khi cần.

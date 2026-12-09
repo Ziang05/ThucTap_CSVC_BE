@@ -43,6 +43,13 @@ public sealed partial class DeviceTransferService(
     }
 
     public async Task<DeviceTransferDto> CreateAsync(CreateDeviceTransferRequest request, CancellationToken ct)
+        => await CreateCoreAsync(request, false, ct);
+
+    // Only the procurement coordinator calls this after checking every selected task/line.
+    public Task<DeviceTransferDto> CreateSelectedAsync(CreateDeviceTransferRequest request, CancellationToken ct)
+        => CreateCoreAsync(request, true, ct);
+
+    private async Task<DeviceTransferDto> CreateCoreAsync(CreateDeviceTransferRequest request, bool selectedScope, CancellationToken ct)
         => await transaction.ExecuteAsync(async token =>
         {
             var actor = await RequireDepartmentStaffAsync(token);
@@ -68,7 +75,7 @@ public sealed partial class DeviceTransferService(
             await procurement.AttachAsync(request.SourceRequestCode, RequestDocumentKind.Allocation, transfer.TransferCode, target.Id, sourceBindings, actor.AccountId, token);
             await AuditAsync(transfer, actor.AccountId, "TRANSFER_CREATED", ["transferCode", "sourceDepartmentCode", "targetDepartmentCode", "targetResponsibleAccountCode", "reason", "items"],
                 null, Snapshot(transfer, source.Code, target.Code, responsible.AccountCode, devices.Select(x => new { x.DeviceCode, x.Name })), token);
-            if (!string.IsNullOrWhiteSpace(request.SourceRequestCode))
+            if (selectedScope || !string.IsNullOrWhiteSpace(request.SourceRequestCode))
             {
                 await unitOfWork.CommitAsync(token);
                 await ReserveAsync(transfer, transfer.Items.ToArray(), token);

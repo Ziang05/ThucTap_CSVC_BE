@@ -229,6 +229,17 @@ public sealed partial class DeviceService(
             return true;
         }, ct);
 
+    // The procurement coordinator has already validated the sources and transferred
+    // their holds under this same inventory transaction. Keep audit identities per device.
+    public Task PutSelectedIntoUseAsync(IReadOnlyList<PutDeviceIntoUseItem> items, CancellationToken ct)
+        => transaction.ExecuteAsync(async token => {
+            var actor = await RequireActorAsync(true, token);
+            if (items.Count is < 1 or > 200 || items.Any(i => i is null) || items.Select(i => NormalizeCode(i.DeviceCode)).Distinct().Count() != items.Count)
+                throw Validation("Select 1 to 200 distinct internal-use devices.");
+            foreach (var item in items) await PutIntoUseCoreAsync(actor, item.DeviceCode, item, token, batch: true);
+            return true;
+        }, ct);
+
     private async Task PutIntoUseCoreAsync(Actor actor, string deviceCode, PutDeviceIntoUseRequest request, CancellationToken ct, bool batch = false)
     {
             if (actor.RoleCode != RoleCodes.EquipmentStaff) throw new UseCaseException(FailureKind.Forbidden, "WORKFLOW_ACTION_FORBIDDEN", "Only equipment staff can confirm internal use.");

@@ -83,7 +83,7 @@ public sealed partial class ProcurementRequestService
             if (!input.ReceivedInFull) throw Invalid("Confirm that all equipment has physically arrived at the requesting department.");
             if (request.Status is not (ProcurementRequestStatus.AwaitingHandover or ProcurementRequestStatus.AwaitingReceipt) || request.RequiresReview || request.MappingIssue is not null)
                 throw Conflict("SOURCE_REQUEST_NOT_READY", "Only a request awaiting physical receipt can be confirmed.");
-            var allocation = (await workflow.DocumentsAsync(request, token)).SingleOrDefault(document => document.Kind == RequestDocumentKind.Allocation && document.Open)
+            var allocation = (await workflow.DocumentsAsync(request, token)).FirstOrDefault(document => document.Kind == RequestDocumentKind.Allocation && document.Open)
                 ?? throw Conflict("SOURCE_ALLOCATION_REQUIRED", "An active allocation is required before confirming physical receipt.");
             var transfer = (await uow.DeviceTransfers.FirstOrDefaultAsync(document => document.TransferCode == allocation.DocumentCode, token))!;
             // Earlier allocations may still have the separate intent step. Complete both under this physical-receipt transaction.
