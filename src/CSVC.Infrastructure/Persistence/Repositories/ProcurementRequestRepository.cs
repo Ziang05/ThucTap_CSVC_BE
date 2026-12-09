@@ -5,17 +5,17 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CSVC.Infrastructure.Persistence.Repositories;
 
-public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcurementRequestRepository
+public sealed partial class ProcurementRequestRepository(CsvcDbContext db) : IProcurementRequestRepository
 {
     public Task<ProcurementRequest?> GetAsync(string code, bool tracked, CancellationToken ct)
-        => (tracked ? db.Set<ProcurementRequest>() : db.Set<ProcurementRequest>().AsNoTracking()).Include(x => x.Lines).Include(x => x.ParentRequest).Include(x => x.Tasks)
+        => (tracked ? db.Set<ProcurementRequest>() : db.Set<ProcurementRequest>().AsNoTracking()).Include(x => x.Lines).Include(x => x.ParentRequest).Include(x => x.Tasks).ThenInclude(x => x.Lines)
             .SingleOrDefaultAsync(x => x.DisplayCode == code.Trim().ToUpperInvariant(), ct);
     public Task<ProcurementRequest?> GetBySourceAsync(string source, string externalCode, CancellationToken ct)
-        => db.Set<ProcurementRequest>().Include(x => x.Lines).Include(x => x.ParentRequest).Include(x => x.Tasks).SingleOrDefaultAsync(x => x.ParentRequestId == null && x.Source == source && x.ExternalCode == externalCode, ct);
-    public async Task<PagedResult<ProcurementSummary>> ListAsync(ProcurementQuery query, CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null)
+        => db.Set<ProcurementRequest>().Include(x => x.Lines).Include(x => x.ParentRequest).Include(x => x.Tasks).ThenInclude(x => x.Lines).SingleOrDefaultAsync(x => x.ParentRequestId == null && x.Source == source && x.ExternalCode == externalCode, ct);
+    private IQueryable<ProcurementRequest> QuerySource(ProcurementQuery query, string? departmentCode, Guid? assigneeId)
     {
         var source = db.Set<ProcurementRequest>().AsNoTracking();
-        source = source.Where(x => query.TasksOnly ? x.ParentRequestId != null : x.ParentRequestId == null);
+        source = source.Where(x => query.TasksOnly || query is ProcurementTaskLineQuery ? x.ParentRequestId != null : x.ParentRequestId == null);
         if (!string.IsNullOrWhiteSpace(query.ParentRequestCode))
         {
             var parentCode = query.ParentRequestCode.Trim().ToUpperInvariant();
@@ -34,7 +34,9 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         }
         if (query.RequestType is { } type) source = source.Where(x => x.RequestType == type);
         if (query.Status is { } status) source = source.Where(x =>
-            (x.Tasks.Any() ? x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
+            (x.Tasks.Any() ? x.Status == ProcurementRequestStatus.Cancelled ? ProcurementRequestStatus.Cancelled
+                : x.Tasks.SelectMany(t => t.Lines).Select(l => l.SourceLineCode).Distinct().Count() < x.Lines.Count() ? ProcurementRequestStatus.InProgress
+                : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
                 : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed) ? ProcurementRequestStatus.Completed
                 : x.Tasks.Any(t => t.AssigneeAccountId != null || t.Status != ProcurementRequestStatus.Received) ? ProcurementRequestStatus.InProgress
                 : ProcurementRequestStatus.Received : x.Status) == status);
@@ -48,10 +50,17 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
                 && (a.Id == x.AssigneeAccountId || x.Tasks.Any(t => t.AssigneeAccountId == a.Id))));
         }
         if (assigneeId is not null) source = source.Where(x => x.AssigneeAccountId == assigneeId || x.Tasks.Any(t => t.AssigneeAccountId == assigneeId));
+        return source;
+    }
+    public async Task<PagedResult<ProcurementSummary>> ListAsync(ProcurementQuery query, CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null)
+    {
+        var source = QuerySource(query, departmentCode, assigneeId);
         var count = await source.CountAsync(ct);
         var items = await source.OrderByDescending(x => x.ReceivedAt).ThenBy(x => x.DisplayCode).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
             .Select(x => new ProcurementSummary(x.DisplayCode, x.Source, x.ExternalCode, x.RequestType, x.Title, x.RequestingDepartmentCode,
-                x.Tasks.Any() ? x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
+                x.Tasks.Any() ? x.Status == ProcurementRequestStatus.Cancelled ? ProcurementRequestStatus.Cancelled
+                : x.Tasks.SelectMany(t => t.Lines).Select(l => l.SourceLineCode).Distinct().Count() < x.Lines.Count() ? ProcurementRequestStatus.InProgress
+                : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
                     : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Completed) ? ProcurementRequestStatus.Completed
                     : x.Tasks.Any(t => t.AssigneeAccountId != null || t.Status != ProcurementRequestStatus.Received) ? ProcurementRequestStatus.InProgress
                     : ProcurementRequestStatus.Received : x.Status, x.RequiresReview, x.SourceVersion, x.Version, x.ReceivedAt)

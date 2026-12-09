@@ -24,6 +24,7 @@ public sealed partial class MaterialService
             if (!string.Equals(source.Unit.Trim(), line.UnitCodeSnapshot, StringComparison.OrdinalIgnoreCase) && !string.Equals(source.Unit.Trim(), line.UnitNameSnapshot, StringComparison.OrdinalIgnoreCase))
                 throw MaterialErrors.Invalid("Source and inventory units must match; convert or correct the source unit explicitly.");
             line.SourceLineCode = source.SourceLineCode;
+            line.ProcurementRequestLineId = source.Id;
             var catalog = stock.MaterialLines.Single(l => l.SourceLineCode == source.SourceLineCode);
             if (!catalog.CatalogMissing && catalog.MaterialCode != line.MaterialCodeSnapshot)
                 throw MaterialErrors.Invalid("The selected material differs from the resolved source catalog.");
@@ -40,7 +41,7 @@ public sealed partial class MaterialService
         {
             var amount = doc.Lines.Where(l => l.SourceLineCode == source.SourceLineCode).Sum(l => l.Quantity);
             var previouslyReceived = receipts.SelectMany(r => r.Lines).Where(l => l.SourceLineCode == source.SourceLineCode).Sum(l => l.Quantity);
-            if (doc.Kind == MaterialDocumentKind.Issue ? amount != source.Quantity : amount + previouslyReceived > source.Quantity)
+            if (doc.Kind == MaterialDocumentKind.Issue ? amount != source.Quantity : amount + previouslyReceived > source.Quantity - (request.StockPlanConfirmedAt is null ? 0 : source.StockFulfillmentQuantity))
                 throw MaterialErrors.Invalid("Issue every requested material in full; receipts may cover only missing stock.");
         }
         if (doc.Kind == MaterialDocumentKind.Issue)

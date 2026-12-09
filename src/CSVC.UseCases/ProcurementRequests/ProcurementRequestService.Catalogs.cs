@@ -23,6 +23,8 @@ public sealed partial class ProcurementRequestService
             if (input.Lines.Any(l => l is null) || input.Lines.Select(l => BusinessCode.Normalize(l.SourceLineCode)).Distinct().Count() != input.Lines.Count)
                 throw Invalid("Resolve each source line once.");
             var documents = await workflow.DocumentsAsync(request, token);
+            if (request.StockPlanConfirmedAt is not null)
+                throw Conflict("SOURCE_FULFILLMENT_IN_USE", "Catalogs are fixed by the confirmed stock plan; synchronize catalogs before planning fulfillment.");
             foreach (var binding in input.Lines)
             {
                 Validate(binding);

@@ -102,6 +102,7 @@ public sealed class MaterialDocumentLine
     public Guid? OriginalIssueLineId { get; set; }
     public Guid? RemovedMaterialId { get; set; }
     public string? SourceLineCode { get; set; }
+    public Guid? ProcurementRequestLineId { get; set; }
     public string? LotOrSerial { get; set; }
     public required string MaterialCodeSnapshot { get; set; }
     public required string MaterialNameSnapshot { get; set; }

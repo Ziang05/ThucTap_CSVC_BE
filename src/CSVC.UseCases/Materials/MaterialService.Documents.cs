@@ -209,6 +209,7 @@ public sealed partial class MaterialService
     }, ct);
     private async Task PostAsync(MaterialDocument doc, MaterialActor actor, CancellationToken ct)
     {
+        await procurement.RequireMaterialReservationsAsync(doc, ct);
         var cache = new Dictionary<(Guid, Guid), MaterialBalance>();
         async Task Move(MaterialDocumentLine line, Guid locationId, decimal delta, int leg)
         {

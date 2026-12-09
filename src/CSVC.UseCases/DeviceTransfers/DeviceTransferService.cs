@@ -323,13 +323,19 @@ public sealed partial class DeviceTransferService(
             {
                 if (!RoleCodes.CanActAsDepartmentStaff(actor.RoleCode)) throw Forbidden("Only staff may cancel this transfer.");
                 await equipmentPolicy.RequireMemberAsync(actor.RoleCode, actor.DepartmentId, token);
-                if (transfer.Status is not (DeviceTransferStatus.PendingConfirmation or DeviceTransferStatus.PendingApproval))
+                if (transfer.Status is not (DeviceTransferStatus.PendingConfirmation or DeviceTransferStatus.PendingApproval)
+                    && !(linkedToSource && transfer.Status == DeviceTransferStatus.Approved && transfer.SourceHandoverConfirmedAt is null))
                     throw Conflict("INVALID_WORKFLOW_TRANSITION", "Only a transfer awaiting confirmation or approval can be cancelled.");
                 if ((!linkedToSource && transfer.CreatorAccountId != actor.AccountId) || actor.DepartmentId != transfer.SourceDepartmentId)
                     throw Forbidden("Only the creator in the source department may cancel it.");
             }
             var before = SnapshotStatus(transfer);
             transfer.Status = DeviceTransferStatus.Cancelled;
+            foreach (var item in await unitOfWork.DeviceTransferItems.ListTrackedForTransferAsync(transfer.Id, token))
+            {
+                var device = (await unitOfWork.Devices.GetByIdAsync(item.DeviceId, token))!;
+                await unitOfWork.DeviceOperationHolds.ReleaseAsync(device.DeviceCode, DeviceOperationKind.Transfer, transfer.Id, token);
+            }
             unitOfWork.DeviceTransfers.Update(transfer);
             await AuditAsync(transfer, actor.AccountId, "TRANSFER_CANCELLED", ["status"], before,
                 JsonSerializer.Serialize(new { state = SnapshotStatus(transfer), reason = Clean(request?.Reason) }), token);
@@ -386,6 +392,8 @@ public sealed partial class DeviceTransferService(
                 ?? await unitOfWork.Devices.FirstOrDefaultAsync(x => x.DeviceCode == code, ct)
                 ?? throw new UseCaseException(FailureKind.NotFound, "DEVICE_NOT_FOUND", "A requested device was not found.");
             ValidateTransferDevice(device, source.Id, transferType);
+            if (transferType == DeviceTransferType.Allocation)
+                await procurement.PrepareStockAllocationAsync(request.SourceRequestCode, item.SourceLineCode ?? "", device, target.Id, actor.AccountId, ct);
             await reservations.RequireAsync(device, transferType == DeviceTransferType.Recovery, ct: ct);
             devices.Add(device);
         }

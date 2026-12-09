@@ -24,6 +24,8 @@ public sealed partial class DeviceService
             var device = await GetMaintenanceDeviceAsync(deviceCode, actor, token);
             await transaction.LockDevicesAsync([device.Id], token);
             var entity = await unitOfWork.Devices.GetByIdAsync(device.Id, token) ?? throw Missing();
+            if (await unitOfWork.DeviceOperationHolds.IsProcurementReservedAsync(entity.Id, token))
+                throw new UseCaseException(FailureKind.Conflict, "DEVICE_BUSY", "The device is reserved for a purchase task.");
             return await maintenance.ConfigureLockedAsync(entity, request.StartOn!.Value, actor.AccountId, token);
         }, ct);
 

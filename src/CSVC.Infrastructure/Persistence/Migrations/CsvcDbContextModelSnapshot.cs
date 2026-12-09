@@ -2134,7 +2134,7 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_device_transfers_reason", "btrim(reason) <> ''");
 
-                            t.HasCheckConstraint("ck_equipment_recovery_workflow", "initiation_type IN ('SourceDepartment','EquipmentDepartment') AND\n(initiation_type = 'SourceDepartment' OR (\n    transfer_type = 'Recovery' AND create_request_id IS NOT NULL AND create_request_id <> '00000000-0000-0000-0000-000000000000'::uuid\n    AND create_request_hash IS NOT NULL AND create_request_hash ~ '^[0-9A-F]{64}$'\n    AND receiver_confirmed_account_id IS NULL AND receiver_confirmed_at IS NULL\n    AND receiver_rejected_account_id IS NULL AND receiver_rejected_at IS NULL\n    AND decision_account_id IS NULL AND decided_at IS NULL\n    AND (source_accepted_by_account_id IS NULL) = (source_accepted_at IS NULL)\n    AND (source_rejected_by_account_id IS NULL) = (source_rejected_at IS NULL)\n    AND (source_handover_confirmed_by_account_id IS NULL) = (source_handover_confirmed_at IS NULL)\n    AND (source_accepted_at IS NULL OR source_accepted_at >= created_at)\n    AND (source_rejected_at IS NULL OR source_rejected_at >= created_at)\n    AND (source_handover_confirmed_at IS NULL OR (source_accepted_at IS NOT NULL AND source_handover_confirmed_at >= source_accepted_at))\n    AND (status::text NOT IN ('APPROVED','COMPLETED') OR source_accepted_at IS NOT NULL)\n    AND (status::text NOT IN ('PENDING_CONFIRMATION','CANCELLED','REJECTED') OR source_accepted_at IS NULL)\n    AND (status::text <> 'REJECTED' OR (source_rejected_at IS NOT NULL AND source_rejection_reason IS NOT NULL AND btrim(source_rejection_reason) <> ''))\n    AND (status::text = 'REJECTED' OR source_rejected_at IS NULL)\n    AND (status::text <> 'COMPLETED' OR (source_handover_confirmed_at IS NOT NULL AND completed_at IS NOT NULL\n        AND target_handover_account_id IS NOT NULL AND completed_at >= source_handover_confirmed_at))\n    AND status::text IN ('PENDING_CONFIRMATION','APPROVED','COMPLETED','REJECTED','CANCELLED')\n))");
+                            t.HasCheckConstraint("ck_equipment_recovery_workflow", "initiation_type IN ('SourceDepartment','EquipmentDepartment') AND\r\n(initiation_type = 'SourceDepartment' OR (\r\n    transfer_type = 'Recovery' AND create_request_id IS NOT NULL AND create_request_id <> '00000000-0000-0000-0000-000000000000'::uuid\r\n    AND create_request_hash IS NOT NULL AND create_request_hash ~ '^[0-9A-F]{64}$'\r\n    AND receiver_confirmed_account_id IS NULL AND receiver_confirmed_at IS NULL\r\n    AND receiver_rejected_account_id IS NULL AND receiver_rejected_at IS NULL\r\n    AND decision_account_id IS NULL AND decided_at IS NULL\r\n    AND (source_accepted_by_account_id IS NULL) = (source_accepted_at IS NULL)\r\n    AND (source_rejected_by_account_id IS NULL) = (source_rejected_at IS NULL)\r\n    AND (source_handover_confirmed_by_account_id IS NULL) = (source_handover_confirmed_at IS NULL)\r\n    AND (source_accepted_at IS NULL OR source_accepted_at >= created_at)\r\n    AND (source_rejected_at IS NULL OR source_rejected_at >= created_at)\r\n    AND (source_handover_confirmed_at IS NULL OR (source_accepted_at IS NOT NULL AND source_handover_confirmed_at >= source_accepted_at))\r\n    AND (status::text NOT IN ('APPROVED','COMPLETED') OR source_accepted_at IS NOT NULL)\r\n    AND (status::text NOT IN ('PENDING_CONFIRMATION','CANCELLED','REJECTED') OR source_accepted_at IS NULL)\r\n    AND (status::text <> 'REJECTED' OR (source_rejected_at IS NOT NULL AND source_rejection_reason IS NOT NULL AND btrim(source_rejection_reason) <> ''))\r\n    AND (status::text = 'REJECTED' OR source_rejected_at IS NULL)\r\n    AND (status::text <> 'COMPLETED' OR (source_handover_confirmed_at IS NOT NULL AND completed_at IS NOT NULL\r\n        AND target_handover_account_id IS NOT NULL AND completed_at >= source_handover_confirmed_at))\r\n    AND status::text IN ('PENDING_CONFIRMATION','APPROVED','COMPLETED','REJECTED','CANCELLED')\r\n))");
                         });
                 });
 
@@ -4184,6 +4184,10 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("original_issue_line_id");
 
+                    b.Property<Guid?>("ProcurementRequestLineId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("procurement_request_line_id");
+
                     b.Property<decimal>("Quantity")
                         .HasPrecision(18, 3)
                         .HasColumnType("numeric(18,3)")
@@ -4223,6 +4227,8 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                     b.HasIndex("MaterialId");
 
                     b.HasIndex("OriginalIssueLineId");
+
+                    b.HasIndex("ProcurementRequestLineId");
 
                     b.HasIndex("RemovedMaterialId");
 
@@ -4607,7 +4613,7 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("RequestId");
 
-                    b.HasIndex("Kind", "DocumentCode")
+                    b.HasIndex("Kind", "DocumentCode", "RequestId")
                         .IsUnique();
 
                     b.ToTable("procurement_document_links", (string)null);
@@ -4769,6 +4775,10 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("status");
+
+                    b.Property<DateTimeOffset?>("StockPlanConfirmedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("stock_plan_confirmed_at");
 
                     b.Property<string>("SupplierReference")
                         .HasMaxLength(100)
@@ -4954,11 +4964,22 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("source_line_code");
 
+                    b.Property<Guid?>("SourceRequestLineId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_request_line_id");
+
                     b.Property<string>("Specialization")
                         .IsRequired()
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)")
                         .HasColumnName("specialization");
+
+                    b.Property<decimal>("StockFulfillmentQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("stock_fulfillment_quantity");
 
                     b.Property<string>("Unit")
                         .IsRequired()
@@ -4968,12 +4989,72 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SourceRequestLineId")
+                        .IsUnique()
+                        .HasFilter("source_request_line_id IS NOT NULL");
+
                     b.HasIndex("RequestId", "SourceLineCode")
                         .IsUnique();
 
                     b.ToTable("procurement_request_lines", null, t =>
                         {
                             t.HasCheckConstraint("ck_procurement_line_quantity", "quantity > 0");
+
+                            t.HasCheckConstraint("ck_procurement_stock_fulfillment", "stock_fulfillment_quantity >= 0 AND stock_fulfillment_quantity <= quantity");
+                        });
+                });
+
+            modelBuilder.Entity("CSVC.Core.ProcurementRequests.ProcurementStockReservation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal>("ConsumedQuantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)")
+                        .HasColumnName("consumed_quantity");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<Guid?>("MaterialId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("material_id");
+
+                    b.Property<decimal>("Quantity")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)")
+                        .HasColumnName("quantity");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<Guid>("RequestLineId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_line_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeviceId")
+                        .IsUnique()
+                        .HasFilter("device_id IS NOT NULL AND consumed_quantity = 0");
+
+                    b.HasIndex("MaterialId");
+
+                    b.HasIndex("RequestId");
+
+                    b.HasIndex("RequestLineId", "MaterialId")
+                        .IsUnique()
+                        .HasFilter("material_id IS NOT NULL");
+
+                    b.ToTable("procurement_stock_reservations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_procurement_reservation_kind", "(device_id IS NOT NULL AND material_id IS NULL AND quantity = 1) OR (device_id IS NULL AND material_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_procurement_reservation_quantity", "quantity > 0 AND consumed_quantity >= 0 AND consumed_quantity <= quantity");
                         });
                 });
 
@@ -7318,6 +7399,11 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasForeignKey("OriginalIssueLineId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequestLine", null)
+                        .WithMany()
+                        .HasForeignKey("ProcurementRequestLineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("CSVC.Core.Materials.EquipmentRemovedMaterial", null)
                         .WithMany()
                         .HasForeignKey("RemovedMaterialId")
@@ -7474,6 +7560,36 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                     b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequest", null)
                         .WithMany("Lines")
                         .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequestLine", null)
+                        .WithMany()
+                        .HasForeignKey("SourceRequestLineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("CSVC.Core.ProcurementRequests.ProcurementStockReservation", b =>
+                {
+                    b.HasOne("CSVC.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.Materials.MaterialItem", null)
+                        .WithMany()
+                        .HasForeignKey("MaterialId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequest", null)
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.ProcurementRequests.ProcurementRequestLine", null)
+                        .WithMany()
+                        .HasForeignKey("RequestLineId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

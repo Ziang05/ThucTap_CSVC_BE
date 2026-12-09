@@ -1,5 +1,7 @@
 # Phân công xử lý yêu cầu PMMS
 
+> Cập nhật API ngày 09/12/2026: [Đáp ứng từ kho — Phase 1](procurement-stock-fulfillment.md). Yêu cầu mua sắm được chia các dòng chưa có task qua nhiều lần và gửi `assigneeAccountCode` ngay trong lệnh split. Các mô tả giao diện bên dưới là luồng hiện tại, sẽ được thay ở các phase FE tiếp theo. Task đã xác nhận kế hoạch đáp ứng dùng số đã chọn kho thay vì tự động dùng toàn bộ tồn.
+
 Yêu cầu mua sắm/sửa chữa được lập tại PMMS. PMQTTB kế thừa yêu cầu để theo dõi và giao nhân viên QTTB xử lý. Hiện nguồn PMMS vẫn là giả lập, chưa có API thật.
 
 ## Phiếu yêu cầu và task xử lý (cập nhật 02/12/2026)

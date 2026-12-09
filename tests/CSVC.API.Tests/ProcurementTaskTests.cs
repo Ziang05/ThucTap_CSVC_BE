@@ -91,11 +91,11 @@ public sealed class ProcurementTaskTests
     }
 
     [PostgreSqlFact]
-    public async Task Split_requires_complete_disjoint_scope_and_supports_multiple_kinds_in_one_task()
+    public async Task Split_requires_disjoint_known_lines_and_supports_multiple_kinds_in_one_task()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
         var code = await Create(f, "SPLIT-MIXED", true);
-        foreach (var lines in new[] { new[] { "L1" }, new[] { "L1", "L1", "L3" }, new[] { "L1", "L2", "UNKNOWN" } })
+        foreach (var lines in new[] { new[] { "L1", "L1", "L3" }, new[] { "L1", "L2", "UNKNOWN" } })
             await Expect(await f.Manager.PostAsJsonAsync(Root + "/" + code + "/split", new { requestId = Guid.NewGuid(), version = await Version(f, code),
                 tasks = new[] { new { title = "Invalid", sourceLineCodes = lines } } }), HttpStatusCode.BadRequest);
         var codes = await Split(f, code);

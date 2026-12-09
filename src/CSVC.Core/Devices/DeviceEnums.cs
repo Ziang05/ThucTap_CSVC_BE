@@ -12,7 +12,8 @@ public enum DeviceOperationKind
     Receipt,
     Loan,
     Transfer,
-    ServiceOrder
+    ServiceOrder,
+    Procurement
 }
 
 public enum DeviceCodeSource
