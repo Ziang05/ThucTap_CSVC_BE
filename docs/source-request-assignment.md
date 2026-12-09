@@ -1,14 +1,20 @@
 # Phân công xử lý yêu cầu PMMS
 
-> Cập nhật API ngày 09/12/2026: [Đáp ứng từ kho — Phase 1](procurement-stock-fulfillment.md). Yêu cầu mua sắm được chia các dòng chưa có task qua nhiều lần và gửi `assigneeAccountCode` ngay trong lệnh split. Các mô tả giao diện bên dưới là luồng hiện tại, sẽ được thay ở các phase FE tiếp theo. Task đã xác nhận kế hoạch đáp ứng dùng số đã chọn kho thay vì tự động dùng toàn bộ tồn.
+> Cập nhật ngày 09/12/2026: giao diện Phase 2 đã gộp chia task mua sắm và phân công bằng API của [Phase 1](procurement-stock-fulfillment.md). Task đã xác nhận kế hoạch đáp ứng dùng số đã chọn kho thay vì tự động dùng toàn bộ tồn.
 
 Yêu cầu mua sắm/sửa chữa được lập tại PMMS. PMQTTB kế thừa yêu cầu để theo dõi và giao nhân viên QTTB xử lý. Hiện nguồn PMMS vẫn là giả lập, chưa có API thật.
 
-## Phiếu yêu cầu và task xử lý (cập nhật 02/12/2026)
+## Phiếu yêu cầu và task xử lý (cập nhật 09/12/2026)
 
-Trang `/requests` có hai tab **Phiếu yêu cầu** và **Task xử lý**. Phiếu nhận từ nguồn có nhiều dòng thiết bị/vật tư. Quản lý mở phiếu mới, chọn **Chia task**, đặt tên và gom các nhóm vào task. **Một task có thể có nhiều nhóm thiết bị/vật tư**; mỗi dòng nguồn thuộc đúng một task. Phải xếp đủ toàn bộ nội dung phiếu trước khi lưu. Sau khi lưu, mở từng task để phân công; một nhân viên có thể phụ trách nhiều task.
+Trang `/requests` có hai tab **Phiếu yêu cầu** và **Task xử lý**. Với yêu cầu mua sắm, quản lý chọn checkbox của từng dòng thiết bị/vật tư trong chi tiết phiếu rồi bấm **Phân chia task**. Form hiển thị các dòng đã chọn, yêu cầu nhập tên task và chọn nhân viên QTTB đủ điều kiện. **Tạo task và phân công** lưu cả hai trong một lệnh, không cần mở task để giao người tiếp. Một nhân viên có thể phụ trách nhiều task.
 
-Phiếu cha hiển thị tổng số task, số task đã giao/tổng số và số task hoàn thành/tổng số. Số task hủy hiển thị riêng. Trạng thái phiếu được tổng hợp khi đọc: mới tiếp nhận khi các task chưa bắt đầu, đang xử lý khi đã giao hoặc đang thực hiện, hoàn tất khi tất cả task đều hoàn tất, đã hủy khi toàn bộ task hủy. Task hoàn thành không đồng nghĩa kết quả thành công; xem kết quả trong từng task.
+Một task có một hoặc nhiều dòng, giữ nguyên số lượng của mỗi dòng. Các dòng cùng danh mục vẫn được chọn độc lập. Có thể chia một phần phiếu trước, tiếp tục chọn các dòng còn lại ở lần sau. Cột **Task** hiển thị task sở hữu dòng; dòng đã chia bị khóa checkbox và chỉ cho mở task theo `canViewDetail`. Checkbox chọn tất cả chỉ chọn các dòng chưa chia. Danh mục thiết bị/vật tư hiển thị trực tiếp từ dữ liệu API đã đồng bộ.
+
+Sau lưu, làm mới tiến độ, danh sách task, lịch sử và bộ lọc người phụ trách qua các query hiện có. Nếu tải lại lỗi, vẫn ghi nhận các dòng vừa lưu để tránh chọn lại; có nút tải lại phiếu. Khi version thay đổi hoặc server báo dòng đã thuộc task khác, khóa form cũ, tải lại dữ liệu và yêu cầu chọn lại phạm vi. Giữ cùng `requestId` khi thử lại cùng lệnh; thay tên hoặc người nhận việc tạo lệnh mới. Việc đổi người phụ trách sau đó tiếp tục dùng màn phân công và lý do thay đổi hiện có.
+
+Luồng chia yêu cầu sửa chữa giữ việc xếp đủ các nhóm vào task trong một lần, sau đó phân công theo từng task.
+
+Phiếu cha hiển thị tổng số task, số task đã giao/tổng số và số task hoàn thành/tổng số. Số task hủy hiển thị riêng. Trạng thái phiếu được tổng hợp khi đọc: phiếu còn dòng chưa chia vẫn đang xử lý; chỉ hoàn tất khi toàn bộ dòng đã thuộc task và mọi task hoàn tất. Hủy phiếu từ nguồn giữ trạng thái hủy kể cả trước đó mới chia một phần. Task hoàn thành không đồng nghĩa kết quả thành công; xem kết quả trong từng task.
 
 Quản lý xem nội dung, phân công và theo dõi task. **Phương án thực hiện chỉ hiển thị cho nhân viên QTTB được giao**, áp dụng giống nhau cho một hoặc nhiều dòng thiết bị/vật tư. Không hiển thị bộ chọn trạng thái, nút lưu tiến độ hoặc nút hoàn tất/kết thúc thủ công cho cả quản lý lẫn nhân viên.
 
@@ -26,11 +32,11 @@ Mở form lập phiếu vật tư sẽ tự cuộn tới form và focus vào tr�
 
 Mỗi task dùng luồng xử lý yêu cầu hiện có: kiểm tra tồn, theo dõi mua, nhập kho, cấp phát, xác nhận thực nhận; sửa chữa, chứng từ vật tư và nghiệm thu theo nghiệp vụ tương ứng. Tất cả chứng từ phải dùng **mã task** trong `sourceRequestCode` hoặc `requestCode`, chỉ bao phủ các dòng thuộc task đó. Phiếu đã chia không được phân công hoặc thực hiện trực tiếp. Nhân viên chỉ mở chi tiết và xử lý task được giao cho mình; tab phiếu chỉ hiện các phiếu có task của họ. Bảng **Các task của phiếu** hiển thị đủ tóm tắt mọi task của phiếu, kể cả task chưa giao hoặc giao người khác, không phụ thuộc phân trang danh sách. Trường `canViewDetail` quyết định hiển thị nút mở từng task. Quản lý và đơn vị đề xuất xem theo quyền hiện hành.
 
-Chỉ chia phiếu ở trạng thái mới tiếp nhận, đã ánh xạ, không cần đối chiếu và chưa có chứng từ mở/đã thực hiện. Phiếu cũ đang xử lý tiếp tục quy trình hiện tại để giữ lịch sử. Sau khi chia, cập nhật nguồn được giữ để quản lý đối chiếu, tạm dừng các task chưa đóng; quyết định giữ phạm vi hiện tại mở lại các task đó. Hủy từ nguồn chỉ áp dụng khi chưa có chứng từ mở/đã thực hiện hoặc task hoàn thành, và đồng thời hủy các task con.
+Giao diện chỉ cho chia khi `canSplit` cho phép và người dùng là quản lý. Lần chia đầu yêu cầu phiếu chưa bắt đầu chứng từ hoặc xác nhận kế hoạch lấy kho; các lần tiếp theo chỉ bổ sung dòng chưa chia, giữ phạm vi task đã có. Phiếu cũ đang xử lý tiếp tục quy trình hiện tại. Sau khi chia, cập nhật nguồn được giữ để quản lý đối chiếu, tạm dừng các task chưa đóng; quyết định giữ phạm vi hiện tại mở lại các task đó. Hủy từ nguồn chỉ áp dụng khi chưa có chứng từ mở/đã thực hiện hoặc task hoàn thành, và đồng thời hủy các task con.
 
 API bổ sung:
 
-- `POST /api/v1/procurement-requests/{code}/split`: quản lý gửi `requestId`, `version`, `tasks: [{ title, sourceLineCodes: ["L1", "L2"] }]`. Có kiểm tra phiên bản, chống lặp lệnh và ghi lịch sử. Mỗi task được giao người bằng API `/assignment` hiện có với mã task.
+- `POST /api/v1/procurement-requests/{code}/split`: quản lý gửi `requestId`, `version`, `tasks: [{ title, sourceLineCodes: ["L1", "L2"], assigneeAccountCode: "NV01" }]`. Giao diện mua sắm tạo một task từ các dòng đang chọn mỗi lần. Có kiểm tra phiên bản, chống lặp lệnh, tạo task/phân công nguyên tử và ghi lịch sử. API `/assignment` tiếp tục dùng để đổi phân công hoặc giao các task cũ chưa có người phụ trách.
 - `GET /api/v1/procurement-requests`: chỉ phiếu cha; mỗi dòng có `totalTasks`, `assignedTasks`, `completedTasks`, `cancelledTasks`.
 - `GET /api/v1/procurement-requests?tasksOnly=true`: danh sách task, có lọc `parentRequestCode`, `assigneeAccountCode`, phân công, trạng thái và phân trang. Bộ lọc người phụ trách kết hợp với giới hạn truy cập của tài khoản; nhân viên không thể dùng bộ lọc để xem task người khác. `parentRequestCode` trên task trỏ về phiếu nguồn.
 - `GET /api/v1/procurement-requests/task-assignees`: người phụ trách có task trong phạm vi được xem của tài khoản, dùng cho bộ lọc tab Task.
