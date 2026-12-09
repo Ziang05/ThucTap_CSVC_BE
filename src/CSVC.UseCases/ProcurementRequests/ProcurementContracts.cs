@@ -92,10 +92,7 @@ public sealed record RequestDocumentDto(RequestDocumentKind Kind, string Documen
     IReadOnlyList<RequestDeviceBinding> Bindings, IReadOnlyList<RequestMaterialBinding>? MaterialBindings = null);
 public sealed record RequestMaterialBinding(string? SourceLineCode, string MaterialCode, decimal Quantity, string Unit);
 public sealed record ProcurementEventDto(Guid? ExternalEventId, int? SourceVersion, string Action, string Outcome, string? Reason,
-    DateTimeOffset OccurredAt, string? ActorAccountCode, string? SourcePayload)
-{
-    public string? TaskCode { get; init; }
-}
+    DateTimeOffset OccurredAt, string? ActorAccountCode, string? SourcePayload);
 public sealed record ProcurementDetail(ProcurementSummary Summary, bool IsSimulated, string? Contact, string? ContractReference,
     string? SupplierReference, string SourceStatus, DateTimeOffset SourceCreatedAt, DateTimeOffset SourceUpdatedAt,
     string? Notes, string? MappingIssue, string? PendingSourcePayload, string? Result, string? ResultReason, DateTimeOffset? ClosedAt,
@@ -103,11 +100,6 @@ public sealed record ProcurementDetail(ProcurementSummary Summary, bool IsSimula
 {
     public bool CanSplit { get; init; }
     public bool CanAssignRepairLines { get; init; }
-    public bool UsesRepairLineWorkflow { get; init; }
-    public bool CanCloseRepair { get; init; }
-    public bool RepairClosureBlocked { get; init; }
-    public bool RepairCloseNeedsReason { get; init; }
-    public IReadOnlyList<string> StoppedRepairLineCodes { get; init; } = [];
     public IReadOnlyList<ProcurementSummary> Tasks { get; init; } = [];
     public RequestAssignmentDto? Assignment { get; init; }
     public bool CanExecute { get; init; }
@@ -208,17 +200,7 @@ public sealed class ReceivePurchaseRequest
     public bool ReceivedInFull { get; init; }
     [Required, MinLength(1), MaxLength(200)] public List<CSVC.UseCases.DeviceTransfers.DTOs.TransferHandoverItemRequest> Items { get; init; } = [];
 }
-public sealed record RepairResultDto(string DeviceCode, string? Outcome, string? Description, DateTimeOffset? RecordedAt)
-{
-    public string? SourceLineCode { get; init; }
-    public string? TaskCode { get; init; }
-    public string? OrderCode { get; init; }
-    public string? OrderStatus { get; init; }
-    public int ItemNo { get; init; }
-    public DateTimeOffset StartedAt { get; init; }
-    public IReadOnlyList<RepairShipmentDto> Shipments { get; init; } = [];
-}
-public sealed record RepairShipmentDto(string ExportCode, string? ExportResult, DateTimeOffset? ExportedAt, string? ReturnCode, DateTimeOffset? ReturnedAt);
+public sealed record RepairResultDto(string DeviceCode, string? Outcome, string? Description, DateTimeOffset? RecordedAt);
 public enum ServiceEvidenceOutcome { Completed, Failed, NotExecuted }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class RecordServiceEvidence
@@ -262,14 +244,6 @@ public sealed class ProcurementClose
     [Range(1, int.MaxValue)] public int Version { get; init; }
     [StringLength(1000)] public string? FailureReason { get; init; }
 }
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class CloseRepairRequest
-{
-    public Guid RequestId { get; init; }
-    [Range(1, int.MaxValue)] public int Version { get; init; }
-    [StringLength(1000)] public string? Reason { get; init; }
-    [Required, MaxLength(100)] public List<string> StopLineCodes { get; init; } = [];
-}
 public interface IPmmsRequestSource
 {
     string Source { get; }
@@ -281,7 +255,7 @@ public interface IProcurementRequestRepository
     Task<ProcurementRequest?> GetAsync(string code, bool tracked, CancellationToken ct);
     Task<ProcurementRequest?> GetBySourceAsync(string source, string externalCode, CancellationToken ct);
     Task<PagedResult<ProcurementSummary>> ListAsync(ProcurementQuery query, CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null);
-    Task<PagedResult<ProcurementEventDto>> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct, Guid[]? taskIds = null);
+    Task<PagedResult<ProcurementEventDto>> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct);
 }
 public interface IProcurementRequestService
 {
@@ -299,7 +273,6 @@ public interface IProcurementRequestService
     Task TransitionAsync(string code, ProcurementTransition request, CancellationToken ct);
     Task ReviewAsync(string code, ProcurementTransition request, CancellationToken ct);
     Task CompleteAsync(string code, ProcurementClose request, CancellationToken ct);
-    Task CloseRepairRequestAsync(string code, CloseRepairRequest request, CancellationToken ct);
     Task RecordServicesAsync(string code, RecordServiceEvidence request, CancellationToken ct);
     Task AcceptResultsAsync(string code, AcceptRequestResults request, CancellationToken ct);
     Task AssignAsync(string code, AssignSourceRequest request, CancellationToken ct);

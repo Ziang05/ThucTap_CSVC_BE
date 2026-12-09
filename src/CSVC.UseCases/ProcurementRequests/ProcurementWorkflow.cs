@@ -43,18 +43,7 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
             && !await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct))
             throw Conflict("PURCHASE_TRACKING_REQUIRED", "Confirm purchase tracking before creating a receipt for this request.");
         var documents = await DocumentsAsync(request, ct);
-        var retryRepair = kind == RequestDocumentKind.Repair && request.IsRepairLineTask;
-        var latestRepair = retryRepair ? documents.LastOrDefault(d => d.Kind == RequestDocumentKind.Repair && d.Executed) : null;
-        if (latestRepair is not null && latestRepair.Status == nameof(ServiceWorkflowStatus.Completed))
-        {
-            var previous = (await services.GetAggregateAsync(latestRepair.DocumentCode, false, ct))!;
-            if (previous.Items.Any(i => i.ExecutionStatus is not (ServiceItemStatus.Failed or ServiceItemStatus.NotExecuted)))
-                throw Conflict("REPAIR_ALREADY_RESOLVED", "Only failed or unperformed repairs can be retried.");
-            request.AcceptanceDecision = null; request.AcceptanceReason = null; request.AcceptanceScopeHash = null;
-            request.AcceptedByAccountId = null; request.AcceptedAt = null;
-        }
-        if (documents.Any(d => d.Kind == kind && (d.Open || d.Executed)
-            && !(d.Status == "Completed" && (kind == RequestDocumentKind.Receipt || retryRepair))))
+        if (documents.Any(d => d.Kind == kind && (d.Open || d.Executed) && !(kind == RequestDocumentKind.Receipt && d.Status == "Completed")))
             throw Conflict("SOURCE_DOCUMENT_ALREADY_EXISTS", "Finish the existing document or cancel its draft before creating a replacement.");
         var bindings = inputs.Select(i => i with { SourceLineCode = BusinessCode.Normalize(i.SourceLineCode) ?? "", DeviceCode = BusinessCode.Normalize(i.DeviceCode) ?? "", CategoryCode = BusinessCode.Normalize(i.CategoryCode), DamageReportCode = BusinessCode.Normalize(i.DamageReportCode) }).ToArray();
         if (bindings.Length == 0 || bindings.Select(b => b.DeviceCode).Distinct().Count() != bindings.Length) throw Invalid("Each device must be linked exactly once.");
@@ -136,7 +125,7 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
                 result.AddRange(await DocumentsAsync((await requests.GetAsync(task.DisplayCode, false, ct))!, ct));
             return result;
         }
-        foreach (var link in (await links.FindAsync(l => l.RequestId == request.Id, ct)).OrderBy(l => l.LinkedAt).ThenBy(l => l.DocumentCode))
+        foreach (var link in await links.FindAsync(l => l.RequestId == request.Id, ct))
         {
             string status; bool executed, open;
             if (link.Kind == RequestDocumentKind.Receipt)

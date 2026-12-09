@@ -206,7 +206,7 @@ public sealed class ProcurementRequestTests
         Assert.True(parent.GetProperty("canAssignRepairLines").GetBoolean());
 
         var taskRoute = Root + "/" + task.GetProperty("displayCode").GetString();
-        var order = await Json(await f.Staff.PostAsJsonAsync(taskRoute + "/start-repair", new { requestId = Guid.NewGuid(),
+        await Json(await f.Staff.PostAsJsonAsync(taskRoute + "/start-repair", new { requestId = Guid.NewGuid(),
             version = task.GetProperty("version").GetInt32(), items = new[] { new { sourceLineCode = "L1", executionMethod = "OnSite" } } }));
 
         var secondAssignment = new { requestId = Guid.NewGuid(),
@@ -216,24 +216,6 @@ public sealed class ProcurementRequestTests
         var updated = await Json(await f.Manager.GetAsync(route));
         Assert.Equal(2, updated.GetProperty("tasks").GetArrayLength());
         Assert.Equal("InProgress", updated.GetProperty("summary").GetProperty("status").GetString());
-
-        var closure = new { requestId = Guid.NewGuid(), version = updated.GetProperty("summary").GetProperty("version").GetInt32(),
-            reason = "Second device withdrawn by the department", stopLineCodes = new[] { "L2" } };
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/close-repair", closure), HttpStatusCode.Conflict);
-        var orderRoute = "/api/v1/service-orders/" + order.GetProperty("displayCode").GetString();
-        await Expect(await f.Staff.PostAsJsonAsync(orderRoute + "/results", new { requestId = Guid.NewGuid(),
-            version = order.GetProperty("version").GetInt32(), items = new[] { new { itemNo = 1, result = "Completed", description = "Repaired" } } }));
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/close-repair", closure));
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/close-repair", closure));
-
-        var closed = await Json(await f.Manager.GetAsync(route));
-        Assert.Equal("ClosedEarly", closed.GetProperty("result").GetString());
-        Assert.Equal("Completed", closed.GetProperty("summary").GetProperty("status").GetString());
-        var result = Assert.Single(closed.GetProperty("repairResults").EnumerateArray());
-        Assert.Equal("L1", result.GetProperty("sourceLineCode").GetString());
-        Assert.Equal("Completed", result.GetProperty("outcome").GetString());
-        Assert.Equal("Cancelled", closed.GetProperty("tasks").EnumerateArray().Single(t =>
-            t.GetProperty("repairSourceLineCode").GetString() == "L2").GetProperty("status").GetString());
     }
 
     [PostgreSqlTheory]

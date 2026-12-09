@@ -34,7 +34,7 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         }
         if (query.RequestType is { } type) source = source.Where(x => x.RequestType == type);
         if (query.Status is { } status) source = source.Where(x =>
-            (x.Tasks.Any() && x.Status != ProcurementRequestStatus.Cancelled && x.Status != ProcurementRequestStatus.Completed
+            (x.Tasks.Any() && x.Status != ProcurementRequestStatus.Cancelled
                 ? x.Tasks.Count() < x.Lines.Count() && x.Tasks.Any(t => t.TaskGroupKey != null && t.TaskGroupKey.StartsWith(ProcurementRequest.RepairLineTaskPrefix))
                     ? ProcurementRequestStatus.InProgress
                 : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
@@ -45,7 +45,7 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         if (query.Assigned) source = source.Where(x => x.AssigneeAccountId != null || x.Tasks.Any(t => t.AssigneeAccountId != null));
         if (query.Unassigned) source = source.Where(x => x.Tasks.Any()
             ? x.Tasks.Any(t => t.AssigneeAccountId == null && t.Status != ProcurementRequestStatus.Cancelled && t.Status != ProcurementRequestStatus.Completed)
-                || (x.Status != ProcurementRequestStatus.Cancelled && x.Status != ProcurementRequestStatus.Completed && x.Tasks.Count() < x.Lines.Count()
+                || (x.Status != ProcurementRequestStatus.Cancelled && x.Tasks.Count() < x.Lines.Count()
                     && x.Tasks.Any(t => t.TaskGroupKey != null && t.TaskGroupKey.StartsWith(ProcurementRequest.RepairLineTaskPrefix)))
             : x.AssigneeAccountId == null);
         if (!string.IsNullOrWhiteSpace(query.AssigneeAccountCode))
@@ -58,7 +58,7 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
         var count = await source.CountAsync(ct);
         var items = await source.OrderByDescending(x => x.ReceivedAt).ThenBy(x => x.DisplayCode).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
             .Select(x => new ProcurementSummary(x.DisplayCode, x.Source, x.ExternalCode, x.RequestType, x.Title, x.RequestingDepartmentCode,
-                x.Tasks.Any() && x.Status != ProcurementRequestStatus.Cancelled && x.Status != ProcurementRequestStatus.Completed
+                x.Tasks.Any() && x.Status != ProcurementRequestStatus.Cancelled
                 ? x.Tasks.Count() < x.Lines.Count() && x.Tasks.Any(t => t.TaskGroupKey != null && t.TaskGroupKey.StartsWith(ProcurementRequest.RepairLineTaskPrefix))
                     ? ProcurementRequestStatus.InProgress
                 : x.Tasks.All(t => t.Status == ProcurementRequestStatus.Cancelled) ? ProcurementRequestStatus.Cancelled
@@ -85,16 +85,14 @@ public sealed class ProcurementRequestRepository(CsvcDbContext db) : IProcuremen
                       select new RequestAssigneeDto(account.AccountCode, profile.FullName)).ToArrayAsync(ct);
     }
 
-    public async Task<PagedResult<ProcurementEventDto>> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct, Guid[]? taskIds = null)
+    public async Task<PagedResult<ProcurementEventDto>> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct)
     {
-        var ids = taskIds is null ? new[] { id } : taskIds.Append(id).ToArray();
-        var source = db.Set<ProcurementRequestEvent>().AsNoTracking().Where(x => ids.Contains(x.RequestId));
+        var source = db.Set<ProcurementRequestEvent>().AsNoTracking().Where(x => x.RequestId == id);
         var count = await source.CountAsync(ct);
         var events = await (from e in source
                             join account in db.Accounts.AsNoTracking() on e.ActorAccountId equals account.Id
-                            join scope in db.Set<ProcurementRequest>() on e.RequestId equals scope.Id
                             orderby e.OccurredAt descending, e.Id
-                            select new ProcurementEventDto(e.ExternalEventId, e.SourceVersion, e.Action, e.Outcome, e.Reason, e.OccurredAt, account.AccountCode, e.Payload) { TaskCode = scope.ParentRequestId == null ? null : scope.DisplayCode })
+                            select new ProcurementEventDto(e.ExternalEventId, e.SourceVersion, e.Action, e.Outcome, e.Reason, e.OccurredAt, account.AccountCode, e.Payload))
                             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
         return new(events, count, page, pageSize);
     }

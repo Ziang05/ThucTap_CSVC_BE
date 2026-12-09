@@ -138,7 +138,7 @@ public sealed partial class ProcurementRequestService
             request.AcceptedByAccountId = actor.Id; request.AcceptedAt = clock.GetUtcNow(); request.Version++;
             await CommandEventAsync(request, input.RequestId, actor.Id, hash, "RESULT_ACCEPTANCE_RECORDED", request.AcceptanceDecision,
                 new { request.AcceptanceReason, request.AcceptanceScopeHash }, token);
-            if (input.Accepted && !request.IsRepairLineTask)
+            if (input.Accepted)
             {
                 request.Status = ProcurementRequestStatus.Completed; request.Result = result;
                 request.ClosedAt = clock.GetUtcNow(); request.Version++;

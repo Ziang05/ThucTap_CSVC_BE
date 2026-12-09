@@ -157,29 +157,19 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
         var actor = await ReadActorAsync(ct);
         var request = await requests.GetAsync(code, false, ct) ?? throw Missing();
         RequireVisible(request, actor);
-        var repairWorkflow = UsesRepairLineWorkflow(request);
-        IReadOnlyList<RequestDocumentDto> documents;
-        if (repairWorkflow && actor.Role == RoleCodes.EquipmentStaff && request.Tasks.Count > 0)
+        var documents = await workflow.DocumentsAsync(request, ct);
+        var repairResults = new List<RepairResultDto>();
+        foreach (var document in documents.Where(d => d.Kind == RequestDocumentKind.Repair))
         {
-            var assignedDocuments = new List<RequestDocumentDto>();
-            foreach (var task in request.Tasks.Where(t => t.AssigneeAccountId == actor.Id))
-                assignedDocuments.AddRange(await workflow.DocumentsAsync((await requests.GetAsync(task.DisplayCode, false, ct))!, ct));
-            documents = assignedDocuments;
+            var order = (await services.GetAggregateAsync(document.DocumentCode, false, ct))!;
+            repairResults.AddRange(order.Items.Select(i => new RepairResultDto(i.DeviceCodeSnapshot, i.ExecutionStatus?.ToString(), i.ResultDescription, i.ResultRecordedAt)));
         }
-        else documents = await workflow.DocumentsAsync(request, ct);
-        var repairResults = await RepairResultsAsync(documents, ct);
         return new(Summary(request), request.Source == "PMMS_SIMULATED", request.Contact, request.ContractReference, request.SupplierReference,
             request.SourceStatus, request.SourceCreatedAt, request.SourceUpdatedAt, request.Notes, request.MappingIssue, request.PendingSourcePayload,
             request.Result, request.ResultReason, request.ClosedAt,
             await workflow.LinesAsync(request, ct),
             documents, AggregateStatus(request) is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) && !documents.Any(d => d.Executed || d.Open))
         {
-            UsesRepairLineWorkflow = repairWorkflow,
-            CanCloseRepair = repairWorkflow && request.ParentRequestId is null && actor.Role == RoleCodes.EquipmentManager
-                && request.Status is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled),
-            StoppedRepairLineCodes = await StoppedRepairLinesAsync(request, ct),
-            RepairCloseNeedsReason = repairWorkflow && RepairCloseNeedsReason(request),
-            RepairClosureBlocked = documents.Any(d => d.Open) || repairResults.SelectMany(r => r.Shipments).Any(AwaitsReturn),
             CanAssignRepairLines = actor.Role == RoleCodes.EquipmentManager && CanAssignRepairLines(request)
                 && (request.Tasks.Count > 0 || !documents.Any(d => d.Open || d.Executed)),
             CanSplit = actor.Role == RoleCodes.EquipmentManager && request.ParentRequestId is null && request.Tasks.Count == 0
@@ -214,10 +204,7 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
         if (page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100) throw Invalid("Invalid paging.");
         var request = await requests.GetAsync(code, false, ct) ?? throw Missing();
         RequireVisible(request, actor);
-        var taskIds = UsesRepairLineWorkflow(request) ? request.Tasks
-            .Where(t => actor.Role != RoleCodes.EquipmentStaff || t.AssigneeAccountId == actor.Id)
-            .Select(t => t.Id).ToArray() : null;
-        return await requests.HistoryAsync(request.Id, page, pageSize, ct, taskIds);
+        return await requests.HistoryAsync(request.Id, page, pageSize, ct);
     }
     public Task TransitionAsync(string code, ProcurementTransition input, CancellationToken ct)
         => transaction.ExecuteAsync<bool>(async token =>
@@ -276,7 +263,8 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
     private static ProcurementSummary Summary(ProcurementRequest r) => new(r.DisplayCode, r.Source, r.ExternalCode, r.RequestType, r.Title, r.RequestingDepartmentCode, AggregateStatus(r), r.RequiresReview, r.SourceVersion, r.Version, r.ReceivedAt)
     {
         ParentRequestCode = r.ParentRequest?.DisplayCode,
-        RepairSourceLineCode = r.RepairSourceLineCode,
+        RepairSourceLineCode = r.TaskGroupKey is { } key && key.StartsWith(ProcurementRequest.RepairLineTaskPrefix, StringComparison.Ordinal)
+            ? key[ProcurementRequest.RepairLineTaskPrefix.Length..] : null,
         TotalTasks = r.Tasks.Count, AssignedTasks = r.Tasks.Count(t => t.AssigneeAccountId is not null),
         CompletedTasks = r.Tasks.Count(t => t.Status == ProcurementRequestStatus.Completed),
         CancelledTasks = r.Tasks.Count(t => t.Status == ProcurementRequestStatus.Cancelled)
@@ -300,7 +288,7 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             if (!string.IsNullOrWhiteSpace(failureReason)) result = "Failed";
             else if (request.RequestType == ProcurementRequestType.Repair)
             {
-                var repair = documents.LastOrDefault(d => d.Kind == RequestDocumentKind.Repair && d.Status == "Completed") ?? throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Complete every repair line first.");
+                var repair = documents.SingleOrDefault(d => d.Kind == RequestDocumentKind.Repair && d.Status == "Completed") ?? throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Complete every repair line first.");
                 var order = (await services.GetAggregateAsync(repair.DocumentCode, false, ct))!;
                 if (await serviceHolds.ExistsAsync(h => h.ServiceOrderId == order.Id, ct)) throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Receive exported devices and reconcile repair reservations first.");
                 result = order.Items.All(i => i.ExecutionStatus == ServiceItemStatus.Completed) ? "Success" : "CompletedWithIssues";
