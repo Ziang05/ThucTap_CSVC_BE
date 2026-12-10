@@ -37,6 +37,7 @@ public sealed class ServiceOrder
     public DateTimeOffset? ExecutionStartedAt { get; set; }
     public int Version { get; set; }
     public ICollection<ServiceOrderItem> Items { get; set; } = new List<ServiceOrderItem>();
+    public ICollection<CSVC.Core.RepairRequests.RepairRequestAttempt> RepairRequestAttempts { get; set; } = [];
     public ICollection<ExportSlip> ExportSlips { get; set; } = new List<ExportSlip>();
 }
 

@@ -1094,6 +1094,23 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CSVC.Core.DamageReports.DamageSessionRepairAssignee", b =>
+                {
+                    b.Property<Guid>("DamageSessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("damage_session_id");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.HasKey("DamageSessionId", "AccountId");
+
+                    b.HasIndex("AccountId");
+
+                    b.ToTable("damage_session_repair_assignees", (string)null);
+                });
+
             modelBuilder.Entity("CSVC.Core.DamageReports.DeviceDamageSession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6656,6 +6673,21 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("CSVC.Core.DamageReports.DamageSessionRepairAssignee", b =>
+                {
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.DamageReports.DeviceDamageSession", null)
+                        .WithMany("RepairAssignees")
+                        .HasForeignKey("DamageSessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CSVC.Core.DamageReports.DeviceDamageSession", b =>
                 {
                     b.HasOne("CSVC.Core.Accounts.Account", null)
@@ -7666,7 +7698,7 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.HasOne("CSVC.Core.ServiceOrders.ServiceOrder", "Order")
-                        .WithMany()
+                        .WithMany("RepairRequestAttempts")
                         .HasForeignKey("OrderId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
@@ -8036,6 +8068,11 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                     b.Navigation("Reception");
                 });
 
+            modelBuilder.Entity("CSVC.Core.DamageReports.DeviceDamageSession", b =>
+                {
+                    b.Navigation("RepairAssignees");
+                });
+
             modelBuilder.Entity("CSVC.Core.DeviceLoans.DeviceLoan", b =>
                 {
                     b.Navigation("Items");
@@ -8107,6 +8144,8 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                     b.Navigation("ExportSlips");
 
                     b.Navigation("Items");
+
+                    b.Navigation("RepairRequestAttempts");
                 });
 
             modelBuilder.Entity("CSVC.Core.ServiceOrders.ServiceOrderItem", b =>

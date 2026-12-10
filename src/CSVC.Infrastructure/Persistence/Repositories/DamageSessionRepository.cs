@@ -118,6 +118,15 @@ public sealed class DamageSessionRepository(CsvcDbContext context) : IDamageSess
                          Assignment = new DamageSessionAssignmentDto(account.AccountCode, profile.FullName,
                              session.RepairAssignedAt!.Value, request.Code, request.ClosedAt.HasValue)
                      }).ToDictionaryAsync(x => x.Id, x => x.Assignment, ct) : [];
+        var members = assignments.Count > 0
+            ? await (from member in context.Set<DamageSessionRepairAssignee>()
+                     join account in context.Accounts on member.AccountId equals account.Id
+                     join profile in context.UserProfiles on account.UserProfileId equals profile.Id
+                     where ids.Contains(member.DamageSessionId)
+                     orderby account.AccountCode
+                     select new { member.DamageSessionId, account.AccountCode, profile.FullName }).ToListAsync(ct) : [];
+        var teams = members.ToLookup(x => x.DamageSessionId,
+            x => new CSVC.UseCases.RepairRequests.RepairOption(x.AccountCode, x.FullName));
         var items = page.Select(row =>
         {
             var related = relatedAttempts[row.Session.Id].ToArray();
@@ -142,7 +151,8 @@ public sealed class DamageSessionRepository(CsvcDbContext context) : IDamageSess
                 DepartmentCode = row.DepartmentCode,
                 RepairBlock = block,
                 CanCreateRepair = includeDetails && open && block is null,
-                Assignment = assignments.GetValueOrDefault(row.Session.Id)
+                Assignment = assignments.GetValueOrDefault(row.Session.Id) is { } assignment
+                    ? assignment with { Assignees = teams[row.Session.Id].ToArray() } : null
             };
         }).ToArray();
         return new(items, count, query.Page, query.PageSize);

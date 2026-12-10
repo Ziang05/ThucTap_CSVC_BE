@@ -28,7 +28,7 @@ public sealed partial class ServiceOrderService(
     IRepository<ExportReturnSlipItem> returnItems, IRepository<ExportReturnHistory> returnHistory,
     CSVC.UseCases.Settings.IEquipmentDepartmentPolicy equipment, IRepository<CSVC.Core.DamageReports.DamageReport> damageReports, IBusinessCodeGenerator codeGenerator, IProcurementWorkflow procurement, CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow,
     IRequestAssignmentPolicy assignment, Maintenance.MaintenanceScheduleService maintenance,
-    IDamageSessionRepository damageSessions, IRepository<DamageReportDecision> damageDecisions,
+    IDamageSessionRepository damageSessions, IRepository<DeviceDamageSession> damageSessionsForRepair, IRepository<DamageReportDecision> damageDecisions,
     IRepository<RepairRequestAttempt> repairAttempts) : IServiceOrderService
 {
     public async Task<PagedResult<ServiceOrderDto>> ListAsync(ServiceOrderListQuery query, CancellationToken ct)
@@ -97,7 +97,7 @@ public sealed partial class ServiceOrderService(
                 order.ApprovedAt = now;
                 order.ApprovalRequestId = request.RequestId;
             }
-            var devices = await PopulateItemsAsync(order, request.Items, sourceRequestId is null, token);
+            var devices = await PopulateItemsAsync(order, request.Items, sourceRequestId is null, token, assignedById.HasValue);
             await orders.AddAsync(order, token);
             if (request.SourceRequestCode is not null && order.OrderType != ServiceOrderType.Repair) throw Validation("Use a Repair order for the source repair or upgrade request.");
             await AuditAsync(order, request.RequestId, actor, "SERVICE_CREATED", null, null, null, token);
@@ -134,7 +134,7 @@ public sealed partial class ServiceOrderService(
         }, ct);
 
     private async Task<IReadOnlyList<Device>> PopulateItemsAsync(ServiceOrder order, IReadOnlyList<ServiceItemRequest> inputs,
-        bool linkOpenByDefault, CancellationToken ct)
+        bool linkOpenByDefault, CancellationToken ct, bool fromAssignedTask = false)
     {
         var deviceCodes = inputs.Select(x => Code(x.DeviceCode)).ToArray();
         var devices = await unitOfWork.Devices.FindAsync(x => deviceCodes.Contains(x.DeviceCode), ct);
@@ -164,8 +164,12 @@ public sealed partial class ServiceOrderService(
             }
             else if (order.OrderType == ServiceOrderType.Repair) item.RepairDetail = new() { ServiceOrderItemId = item.Id };
             if (order.OrderType == ServiceOrderType.Repair)
+            {
                 item.DamageSessionId = await ResolveDamageSessionLockedAsync(device.Id, item.RepairDetail?.DamageReportId,
                     input, linkOpenByDefault, ct);
+                if (!fromAssignedTask && item.DamageSessionId is { } sessionId)
+                    await RequireUnassignedRepairSessionAsync(sessionId, ct);
+            }
             order.Items.Add(item);
         }
         return devices;
@@ -197,7 +201,10 @@ public sealed partial class ServiceOrderService(
                 var device = await unitOfWork.Devices.GetByIdAsync(item.DeviceId, token) ?? throw Missing("DEVICE_NOT_FOUND");
                 await ValidateDeviceAsync(device, order.OrderType, token);
                 if (item.DamageSessionId is { } sessionId)
+                {
                     await RequireOpenDamageSessionAsync(device.Id, sessionId, token);
+                    await RequireUnassignedRepairSessionAsync(sessionId, token);
+                }
                 if (await guards.ExistsAsync(x => x.DeviceId == device.Id, token)) throw Busy();
                 await holds.AddAsync(new ServiceOrderDeviceHold { DeviceId = device.Id, ServiceOrderId = order.Id,
                     ServiceOrderItemId = item.Id, HeldByAccountId = actor, HeldAt = now }, token);
@@ -250,7 +257,8 @@ public sealed partial class ServiceOrderService(
                 if (Clean(input.Description) is null) throw Validation("A result description is required.");
             }
             if (request.Items.Select(x => x.ItemNo).Distinct().Count() != request.Items.Count) throw Validation("Duplicate result item numbers.");
-            var order = await LoadAsync(code, true, token);
+            var order = await LoadAsync(code, true, token, itemAction: true);
+            RequireAssignedRepairItems(order, SelectItems(order, request.Items.Select(x => x.ItemNo)));
             var prior = order.Items.Where(x => x.ResultRequestId == request.RequestId).ToArray();
             if (prior.Length > 0)
             {
@@ -413,25 +421,36 @@ public sealed partial class ServiceOrderService(
                 maintenancePeriodStatus = item?.MaintenancePeriod?.Status.ToString(), relatedExportSlipCode = cause?.DisplayCode, cancelReason = order.CancelReason })
         }, ct);
 
-    private async Task RequireAssignedRepairOwnerAsync(ServiceOrder order, CancellationToken ct)
+    private static bool IsAssignedRepairItem(ServiceOrder order, ServiceOrderItem item)
+        => order.RepairRequestAttempts.Any(attempt => attempt.DamageSessionId == item.DamageSessionId);
+
+    private bool CanExecuteAssignedItem(ServiceOrder order, ServiceOrderItem item)
+        => !IsAssignedRepairItem(order, item)
+            || item.DamageSession?.RepairAssignees.Any(member => member.AccountId == current.AccountId) == true;
+
+    private void RequireAssignedRepairItems(ServiceOrder order, IEnumerable<ServiceOrderItem> items)
     {
-        if (order.CreatedByAccountId != current.AccountId
-            && await repairAttempts.ExistsAsync(x => x.OrderId == order.Id, ct))
-            throw Forbidden();
+        if (items.Any(item => !CanExecuteAssignedItem(order, item))) throw Forbidden();
     }
 
-    private async Task<ServiceOrder> LoadAsync(string code, bool tracked, CancellationToken ct, bool review = false)
+    private async Task RequireUnassignedRepairSessionAsync(Guid sessionId, CancellationToken ct)
+    {
+        if (await damageSessionsForRepair.ExistsAsync(session => session.Id == sessionId && session.RepairRequestLineId != null, ct))
+            throw Conflict("REPAIR_TASK_REQUIRED", "Lập phiếu từ task để lưu đúng người được phân công.");
+    }
+
+    private async Task<ServiceOrder> LoadAsync(string code, bool tracked, CancellationToken ct, bool review = false, bool itemAction = false)
     {
         var order = await orders.GetAggregateAsync(Code(code), tracked, ct) ?? throw Missing("SERVICE_ORDER_NOT_FOUND");
         if (order.IsPrivate && order.CreatedByAccountId != current.AccountId) throw Missing("SERVICE_ORDER_NOT_FOUND");
-        if (tracked) await RequireAssignedRepairOwnerAsync(order, ct);
+        if (tracked && !itemAction) RequireAssignedRepairItems(order, order.Items);
         if (tracked && !review) await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, current.AccountId!.Value, ct, allowClosed: true);
         return order;
     }
+
     private async Task<ServiceOrder> LoadExportAsync(string code, bool tracked, CancellationToken ct, bool review = false)
     {
         var order = await orders.GetByExportCodeAsync(Code(code), tracked, ct) ?? throw Missing("EXPORT_SLIP_NOT_FOUND");
-        if (tracked) await RequireAssignedRepairOwnerAsync(order, ct);
         if (tracked && !review) await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, current.AccountId!.Value, ct, allowClosed: true);
         return order;
     }
@@ -454,12 +473,14 @@ public sealed partial class ServiceOrderService(
                 i.SerialSnapshot, i.ExecutionMethod, i.ExecutionStatus, i.WorkDescription, i.ResultDescription,
                 ActorCode(codes, i.ResultRecordedByAccountId), i.ResultRecordedAt, i.Notes, i.Version) {
                     HeldByAnotherOrder = heldDeviceIds?.Contains(i.DeviceId),
+                    CanExecute = IsAssignedRepairItem(o, i) ? CanExecuteAssignedItem(o, i) : null,
                     DamageReportCode = i.RepairDetail?.DamageReport?.ReportCode, DamageSessionId = i.DamageSessionId,
                     MaintenancePeriodId = i.MaintenancePeriodId, MaintenanceDueOn = i.MaintenancePeriod?.DueOn, PerformedOn = i.PerformedOn
                 }).ToArray(),
             o.ExportSlips.OrderBy(e => e.SequenceNo).Select(e => ToExportDto(e, o, codes)).ToArray()) { SpecializedHandlingReason = o.SpecializedHandlingReason, SourceRequestCode = o.SourceRequestCode,
                 ExecutionStartedAt = o.ExecutionStartedAt, ExecutionStartedByAccountCode = ActorCode(codes, o.ExecutionStartedByAccountId),
-                CanExecute = o.SourceRequestId is null || (o.SourceRequest?.AssigneeAccountId ?? o.CreatedByAccountId) == current.AccountId };
+                CanExecute = o.RepairRequestAttempts.Count > 0 ? o.Items.Any(i => IsAssignedRepairItem(o, i) && CanExecuteAssignedItem(o, i))
+                    : o.SourceRequestId is null || (o.SourceRequest?.AssigneeAccountId ?? o.CreatedByAccountId) == current.AccountId };
 
     private async Task<Guid?> ResolveDamageSessionLockedAsync(Guid deviceId, Guid? reportId, ServiceItemRequest input,
         bool linkOpenByDefault, CancellationToken ct)

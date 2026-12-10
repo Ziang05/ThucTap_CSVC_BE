@@ -36,7 +36,7 @@ public sealed class ExportSlipsController(IServiceOrderService service) : Authen
 
     [HttpGet("{code}/return-eligible-items")]
     public async Task<IActionResult> ReturnEligible(string code, CancellationToken ct)
-        => Ok((await service.GetExportAsync(code, ct)).Items.Where(i => i.Result == CSVC.Core.ServiceOrders.ExportResult.Success && !i.Returned));
+        => Ok((await service.GetExportAsync(code, ct)).Items.Where(i => i.CanExecute != false && i.Result == CSVC.Core.ServiceOrders.ExportResult.Success && !i.Returned));
 
     [HttpPost("{code}/result")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

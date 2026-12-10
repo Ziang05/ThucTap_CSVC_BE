@@ -18,6 +18,7 @@ public sealed record ServiceOrderItemDto(int ItemNo, string DeviceCode, string D
     ExecutionMethod ExecutionMethod, ServiceItemStatus? ExecutionStatus, string? WorkDescription,
     string? ResultDescription, string? ResultRecordedByAccountCode, DateTimeOffset? ResultRecordedAt, string? Notes, int Version)
 {
+    public bool? CanExecute { get; init; }
     public bool? HeldByAnotherOrder { get; init; }
     public string? DamageReportCode { get; init; }
     public Guid? DamageSessionId { get; init; }
@@ -35,6 +36,7 @@ public sealed record ExportSlipDto(string DisplayCode, string ServiceOrderCode, 
     DateTimeOffset? CompletedAt, int Version, IReadOnlyList<ExportSlipItemDto> Items)
 {
     public string? FacilityCode { get; init; }
+    public bool? CanManageAssignedItems { get; init; }
 }
 
 public sealed record ExportSlipItemDto(int ItemNo, string DeviceCode, string DeviceName, string? Serial,
@@ -42,6 +44,7 @@ public sealed record ExportSlipItemDto(int ItemNo, string DeviceCode, string Dev
     string? RecipientName, string? RecipientContact, string? FailureReason, string? EvidenceRef, int Version,
     bool Returned)
 {
+    public bool? CanExecute { get; init; }
     public string? ReturnSlipCode { get; init; }
     public string? ReceivedByAccountCode { get; init; }
     public DateTimeOffset? ReceivedAt { get; init; }

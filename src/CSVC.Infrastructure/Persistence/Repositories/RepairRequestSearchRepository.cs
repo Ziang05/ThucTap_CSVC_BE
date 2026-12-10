@@ -18,22 +18,24 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
         var createdFrom = query.CreatedFrom?.ToUniversalTime();
         var createdTo = query.CreatedTo?.ToUniversalTime();
 
+        var members =
+            from member in context.Set<DamageSessionRepairAssignee>()
+            join account in context.Accounts on member.AccountId equals account.Id
+            join profile in context.UserProfiles on account.UserProfileId equals profile.Id
+            select new { member.DamageSessionId, member.AccountId, account.AccountCode, profile.FullName };
         var requestLines =
             from line in context.Set<RepairRequestLine>()
             join device in context.Devices on line.DeviceId equals device.Id
             join session in context.Set<DeviceDamageSession>() on (Guid?)line.Id equals session.RepairRequestLineId into sessions
             from session in sessions.DefaultIfEmpty()
-            join account in context.Accounts on session.RepairAssigneeAccountId equals (Guid?)account.Id into assignees
-            from account in assignees.DefaultIfEmpty()
-            join profile in context.UserProfiles on account.UserProfileId equals profile.Id into profiles
-            from profile in profiles.DefaultIfEmpty()
             select new
             {
                 line.Id, line.RequestId, line.Stopped, device.DeviceCode, DeviceName = device.Name,
-                AssigneeId = session.RepairAssigneeAccountId, AssigneeCode = account.AccountCode, AssigneeName = profile.FullName
+                SessionId = (Guid?)session.Id,
             };
 
-        var visibleLines = requestLines.Where(line => assigneeScope == null || line.AssigneeId == assigneeScope);
+        var visibleLines = requestLines.Where(line => assigneeScope == null || members.Any(member =>
+            member.DamageSessionId == line.SessionId && member.AccountId == assigneeScope));
 
         var attempts =
             from attempt in context.Set<RepairRequestAttempt>()
@@ -54,9 +56,10 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
                     || visibleLines.Any(line => line.RequestId == request.Id
                         && (line.DeviceCode.Contains(term) || line.DeviceName.ToUpper().Contains(term))))
                 && (assignee == "" || visibleLines.Any(line => line.RequestId == request.Id
-                    && (line.AssigneeCode.Contains(assignee) || line.AssigneeName.ToUpper().Contains(assignee))))
+                    && members.Any(member => member.DamageSessionId == line.SessionId
+                        && (member.AccountCode.Contains(assignee) || member.FullName.ToUpper().Contains(assignee)))))
             let deviceCount = requestLines.Count(line => line.RequestId == request.Id)
-            let assignedCount = requestLines.Count(line => line.RequestId == request.Id && line.AssigneeCode != null)
+            let assignedCount = requestLines.Count(line => line.RequestId == request.Id && line.SessionId != null)
             let resultCount = requestLines.Count(line => line.RequestId == request.Id
                 && attempts.Where(attempt => attempt.LineId == line.Id).OrderByDescending(attempt => attempt.Number)
                     .Select(attempt => (attempt.Status == ServiceWorkflowStatus.Completed || attempt.Status == ServiceWorkflowStatus.InProgress)

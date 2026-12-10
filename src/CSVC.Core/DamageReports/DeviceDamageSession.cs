@@ -15,6 +15,13 @@ public sealed class DeviceDamageSession
     public Guid? RepairAssignedByAccountId { get; set; }
     public DateTimeOffset? RepairAssignedAt { get; set; }
     public int Version { get; set; } = 1;
+    public ICollection<DamageSessionRepairAssignee> RepairAssignees { get; set; } = [];
+}
+
+public sealed class DamageSessionRepairAssignee
+{
+    public Guid DamageSessionId { get; set; }
+    public Guid AccountId { get; set; }
 }
 
 public sealed class DamageReportDecision

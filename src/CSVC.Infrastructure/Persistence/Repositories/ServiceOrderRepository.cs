@@ -12,6 +12,8 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
     {
         var query = _context.ServiceOrders.Include(x => x.SourceRequest).Include(x => x.Items).ThenInclude(x => x.RepairDetail)!.ThenInclude(x => x!.DamageReport)
             .Include(x => x.Items).ThenInclude(x => x.MaintenancePeriod)
+            .Include(x => x.Items).ThenInclude(x => x.DamageSession)!.ThenInclude(x => x!.RepairAssignees)
+            .Include(x => x.RepairRequestAttempts)
             .Include(x => x.ExportSlips).ThenInclude(x => x.Facility)
             .Include(x => x.ExportSlips).ThenInclude(x => x.Items).ThenInclude(x => x.ReturnItem)!.ThenInclude(x => x!.ReturnSlip).AsSplitQuery();
         return tracked ? query : query.AsNoTracking();

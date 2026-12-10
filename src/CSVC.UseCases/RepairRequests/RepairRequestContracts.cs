@@ -13,7 +13,8 @@ public sealed record NewRepairLine(
 
 public sealed record AssignRepairRequest(int Version,
     [Required, MinLength(1), MaxLength(50)] IReadOnlyList<Guid> LineIds,
-    [Required, StringLength(32)] string AssigneeCode);
+    [StringLength(32)] string? AssigneeCode = null,
+    [MinLength(1), MaxLength(50)] IReadOnlyList<string>? AssigneeCodes = null);
 
 public sealed record StartRepairAttempt(Guid RequestId,
     [EnumDataType(typeof(ExecutionMethod))] ExecutionMethod Method);
@@ -33,7 +34,10 @@ public sealed record RepairLineDetail(Guid Id, string DeviceCode, string DeviceN
     IReadOnlyList<RepairAttemptDetail> Attempts);
 
 public sealed record RepairTaskDetail(Guid Id, string AssigneeCode, string AssigneeName,
-    DateTimeOffset AssignedAt, bool SessionClosed, bool CanStart);
+    DateTimeOffset AssignedAt, bool SessionClosed, bool CanStart)
+{
+    public IReadOnlyList<RepairOption> Assignees { get; init; } = [];
+}
 
 public sealed record RepairAttemptDetail(string Code, ExecutionMethod Method, ServiceWorkflowStatus Status,
     ServiceItemStatus? Result, string? Description, IReadOnlyList<RepairShipmentDetail> Shipments);
@@ -66,6 +70,7 @@ public sealed record RepairTaskRow(Guid Id, Guid? LineId, string? RequestCode, s
     DateTimeOffset OpenedAt, DateTimeOffset? AssignedAt, RepairTaskStatus Status, bool CanCreateRepair,
     IReadOnlyList<RepairTaskOrderRow> Orders)
 {
+    public IReadOnlyList<RepairOption> Assignees { get; init; } = [];
     public string? WorkDescription { get; init; }
     public RepairTaskCreationBlock? CreationBlock { get; init; }
 }

@@ -37,6 +37,18 @@ public sealed class DeviceDamageSessionConfiguration : IEntityTypeConfiguration<
         b.HasIndex(x => x.RepairRequestLineId).IsUnique();
         b.HasOne<RepairRequestLine>().WithMany().HasForeignKey(x => new { x.RepairRequestLineId, x.DeviceId })
             .HasPrincipalKey(x => new { x.Id, x.DeviceId }).OnDelete(DeleteBehavior.Restrict);
+        b.HasMany(x => x.RepairAssignees).WithOne().HasForeignKey(x => x.DamageSessionId);
+        ReportMapping.Columns(b);
+    }
+}
+
+public sealed class DamageSessionRepairAssigneeConfiguration : IEntityTypeConfiguration<DamageSessionRepairAssignee>
+{
+    public void Configure(EntityTypeBuilder<DamageSessionRepairAssignee> b)
+    {
+        b.ToTable("damage_session_repair_assignees");
+        b.HasKey(x => new { x.DamageSessionId, x.AccountId });
+        ReportMapping.Account(b, nameof(DamageSessionRepairAssignee.AccountId));
         ReportMapping.Columns(b);
     }
 }

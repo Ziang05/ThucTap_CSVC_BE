@@ -52,10 +52,11 @@ public sealed partial class ServiceOrderService
                 var priorOrder = await LoadAsync(Code(request.ServiceOrderCode), false, token);
                 return ToExportDto(priorOrder.ExportSlips.Single(e => e.Id == prior.ExportSlipId), priorOrder, await AccountCodesAsync([priorOrder], token));
             }
-            var order = await LoadAsync(request.ServiceOrderCode, true, token, review: true);
+            var order = await LoadAsync(request.ServiceOrderCode, true, token, review: true, itemAction: true);
             RequireApprovedExportSource(order);
             var facility = await RequireFacilityAsync(request.FacilityCode, token);
             var selected = SelectItems(order, request.ItemNos);
+            RequireAssignedRepairItems(order, selected);
             await transaction.LockDevicesAsync(selected.Select(i => i.DeviceId), token);
             foreach (var item in selected) await ValidateExportItemAsync(order, item, null, token);
             var now = clock.GetUtcNow();
@@ -98,7 +99,7 @@ public sealed partial class ServiceOrderService
             var actor = await RequireActorAsync(null, token);
             Validate(request); RequireRequest(request.RequestId); ValidateSelection(request.ItemNos);
             var order = await LoadExportAsync(code, true, token, review: true); var slip = Export(order, code);
-            await RequireExportEditorAsync(slip, actor, token);
+            await RequireExportEditorAsync(order, slip, actor, token);
             var hash = Hash(new { request.Version, facilityCode = Code(request.FacilityCode), planned = request.PlannedExportAt?.ToUniversalTime(), notes = Clean(request.Notes), items = request.ItemNos.Order() });
             if (await ExportRetryAsync(slip, request.RequestId, hash, actor, "EDIT", token)) return true;
             RequireVersion(slip.Version, request.Version);
@@ -106,6 +107,7 @@ public sealed partial class ServiceOrderService
             RequireApprovedExportSource(order);
             var facility = await RequireFacilityAsync(request.FacilityCode, token);
             var selected = SelectItems(order, request.ItemNos);
+            RequireAssignedRepairItems(order, selected);
             var oldItems = order.Items.Where(i => slip.Items.Any(l => l.ServiceOrderItemId == i.Id)).ToArray();
             await transaction.LockDevicesAsync(selected.Concat(oldItems).Select(i => i.DeviceId), token);
             foreach (var item in selected)
@@ -138,7 +140,7 @@ public sealed partial class ServiceOrderService
             var actor = await RequireActorAsync(null, token); Validate(request); RequireRequest(request.RequestId);
             var reason = Clean(request.Reason) ?? throw Validation("A cancel reason is required.");
             var order = await LoadExportAsync(code, true, token, review: true); var slip = Export(order, code);
-            await RequireExportEditorAsync(slip, actor, token);
+            await RequireExportEditorAsync(order, slip, actor, token);
             var hash = Hash(new { request.Version, reason });
             if (await ExportRetryAsync(slip, request.RequestId, hash, actor, "CANCEL", token)) return true;
             RequireVersion(slip.Version, request.Version);
@@ -172,6 +174,7 @@ public sealed partial class ServiceOrderService
             var hash = Hash(new { request.Version, items = request.Items.OrderBy(i => i.ItemNo).Select(i => new { i.ItemNo, i.Result,
                 recipient = Clean(i.RecipientName), contact = Clean(i.RecipientContact), reason = Clean(i.FailureReason), evidence = Clean(i.EvidenceRef) }) });
             var order = await LoadExportAsync(code, true, token, review: true); var slip = Export(order, code);
+            RequireAssignedRepairItems(order, SelectItems(order, request.Items.Select(i => i.ItemNo)));
             if (await ExportRetryAsync(slip, request.RequestId, hash, actor, "ITEM_RESULT_RECORDED", token)) return true;
             RequireVersion(slip.Version, request.Version); RequireStatus(slip.Status, ServiceWorkflowStatus.InProgress);
             RequireApprovedExportSource(order);
@@ -242,8 +245,14 @@ public sealed partial class ServiceOrderService
         => await guards.FirstOrDefaultTrackedAsync(g => g.DeviceId == item.DeviceId && g.ExportSlipItemId == line.Id && g.GuardState == state, ct) ?? throw Busy();
     private async Task RemoveGuardAsync(ServiceOrderItem item, ExportSlipItem line, CancellationToken ct)
         => await guards.DeleteAsync(await OwnGuardAsync(item, line, ExportGuardState.HeldForExport, ct), ct);
-    private async Task RequireExportEditorAsync(ExportSlip slip, Guid actor, CancellationToken ct)
+    private async Task RequireExportEditorAsync(ServiceOrder order, ExportSlip slip, Guid actor, CancellationToken ct)
     {
+        var items = order.Items.Where(item => slip.Items.Any(line => line.ServiceOrderItemId == item.Id)).ToArray();
+        if (items.Any(item => IsAssignedRepairItem(order, item)))
+        {
+            RequireAssignedRepairItems(order, items);
+            return;
+        }
         var account = await unitOfWork.Accounts.GetByIdAsync(actor, ct) ?? throw Forbidden();
         var role = await unitOfWork.Roles.GetByIdAsync(account.RoleId, ct);
         if (slip.CreatedByAccountId != actor && role?.Code != RoleCodes.EquipmentManager) throw Forbidden();
@@ -288,7 +297,7 @@ public sealed partial class ServiceOrderService
     private static string? FacilityContact(CSVC.Core.Suppliers.Supplier supplier)
         => Clean(string.Join(" | ", new[] { Clean(supplier.Phone), Clean(supplier.Email) }.Where(x => x is not null)));
     private static string Hash(object value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value))));
-    private static ExportSlipDto ToExportDto(ExportSlip e, ServiceOrder o, IReadOnlyDictionary<Guid, string> codes)
+    private ExportSlipDto ToExportDto(ExportSlip e, ServiceOrder o, IReadOnlyDictionary<Guid, string> codes)
         => new(e.DisplayCode, o.DisplayCode, o.OrderType, e.SequenceNo, e.Status, e.FacilityNameSnapshot,
             e.FacilityAddressSnapshot, e.FacilityContactSnapshot, e.PlannedExportAt, e.Notes,
             ActorCode(codes, e.CreatedByAccountId)!, e.CreatedAt, ActorCode(codes, e.ApprovedByAccountId), e.ApprovedAt,
@@ -298,6 +307,7 @@ public sealed partial class ServiceOrderService
                 l.DeviceNameSnapshot, l.SerialSnapshot, l.Result, ActorCode(codes, l.ResultRecordedByAccountId), l.ResultRecordedAt,
                 l.RecipientName, l.RecipientContact, l.FailureReason, l.EvidenceRef, l.Version, l.ReturnItem is not null)
                 {
+                    CanExecute = o.RepairRequestAttempts.Count == 0 ? null : CanExecuteAssignedItem(o, o.Items.Single(i => i.Id == l.ServiceOrderItemId)),
                     ReturnSlipCode = l.ReturnItem?.ReturnSlip.DisplayCode,
                     ReceivedByAccountCode = ActorCode(codes, l.ReturnItem?.ReturnSlip.ReceivedByAccountId),
                     ReceivedAt = l.ReturnItem?.ReturnSlip.ReceivedAt,
@@ -305,5 +315,9 @@ public sealed partial class ServiceOrderService
                     ReturnNote = l.ReturnItem?.ReturnNote,
                     GuardState = l.ReturnItem is not null || l.Result == ExportResult.Failed || e.Status == ServiceWorkflowStatus.Canceled ? null
                         : l.Result == ExportResult.Success ? ExportGuardState.AwaitingReturn : ExportGuardState.HeldForExport
-                }).OrderBy(i => i.ItemNo).ToArray()) { FacilityCode = e.Facility?.DisplayCode };
+                }).OrderBy(i => i.ItemNo).ToArray()) {
+            FacilityCode = e.Facility?.DisplayCode,
+            CanManageAssignedItems = o.RepairRequestAttempts.Count == 0 ? null : o.Items
+                .Where(item => e.Items.Any(line => line.ServiceOrderItemId == item.Id)).All(item => CanExecuteAssignedItem(o, item))
+        };
 }

@@ -29,6 +29,12 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
                     && export.Result == ExportResult.Success && export.ReturnItem == null)
             };
 
+        var members =
+            from member in context.Set<DamageSessionRepairAssignee>()
+            join account in context.Accounts on member.AccountId equals account.Id
+            join profile in context.UserProfiles on account.UserProfileId equals profile.Id
+            select new { member.DamageSessionId, member.AccountId, Code = account.AccountCode, Name = profile.FullName };
+
         var activeOrders = orderItems.Where(item => item.Status != ServiceWorkflowStatus.Canceled);
         var tasks =
             from session in context.Set<DeviceDamageSession>()
@@ -42,10 +48,12 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             from assignee in assignees.DefaultIfEmpty()
             join profile in context.UserProfiles on (Guid?)assignee.UserProfileId equals (Guid?)profile.Id into profiles
             from profile in profiles.DefaultIfEmpty()
-            where (assigneeId == null || session.RepairAssigneeAccountId == assigneeId || session.RepairRequestLineId == null)
+            let assignedToViewer = members.Any(member => member.DamageSessionId == session.Id && member.AccountId == assigneeId)
+            where (assigneeId == null || assignedToViewer || session.RepairRequestLineId == null)
                 && (requestingDepartmentId == null || department.Id == requestingDepartmentId)
                 && (term == "" || device.DeviceCode.Contains(term) || device.Name.ToUpper().Contains(term)
-                    || request.Code.Contains(term) || profile.FullName.ToUpper().Contains(term) || assignee.AccountCode.Contains(term))
+                    || request.Code.Contains(term) || members.Any(member => member.DamageSessionId == session.Id
+                        && (member.Name.ToUpper().Contains(term) || member.Code.Contains(term))))
             let latestResult = activeOrders.Where(item => item.SessionId == session.Id).OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.OrderCode)
                 .Select(item => item.Result).FirstOrDefault()
             let awaitingReturn = activeOrders.Any(item => item.SessionId == session.Id && item.AwaitingReturn)
@@ -80,7 +88,7 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
                     : inProgress ? RepairTaskCreationBlock.OrderInProgress
                     : pendingApproval ? RepairTaskCreationBlock.PendingApproval
                     : hasDraft ? RepairTaskCreationBlock.DraftExists
-                    : session.RepairRequestLineId != null && (assigneeId == null || session.RepairAssigneeAccountId != assigneeId)
+                    : session.RepairRequestLineId != null && !assignedToViewer
                         ? RepairTaskCreationBlock.AssigneeRequired
                     : device.Status != EntityStatus.Active ? RepairTaskCreationBlock.DeviceLocked
                     : device.Quantity != 1 ? RepairTaskCreationBlock.DeviceNotReceived
@@ -117,9 +125,12 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             : [];
         var byTask = attached.ToLookup(item => item.SessionId, item =>
             new RepairTaskOrderRow(item.OrderCode, item.ItemNo, item.Status, item.Result, item.Method));
+        var teams = ids.Length == 0 ? [] : await members.Where(x => ids.Contains(x.DamageSessionId))
+            .OrderBy(x => x.Code).ToListAsync(ct);
+        var bySession = teams.ToLookup(x => x.DamageSessionId, x => new RepairOption(x.Code, x.Name));
         var items = page.Select(x => new RepairTaskRow(x.Id, x.LineId, x.RequestCode, x.RequestTitle, x.DeviceCode, x.DeviceName,
             x.DepartmentCode, x.AssigneeCode, x.AssigneeName, x.OpenedAt, x.AssignedAt, x.Status, x.CreationBlock is null,
-            byTask[x.Id].ToArray()) { CreationBlock = x.CreationBlock, WorkDescription = x.WorkDescription }).ToArray();
+            byTask[x.Id].ToArray()) { CreationBlock = x.CreationBlock, WorkDescription = x.WorkDescription, Assignees = bySession[x.Id].ToArray() }).ToArray();
         return new(items, count, query.Page, query.PageSize);
     }
 }

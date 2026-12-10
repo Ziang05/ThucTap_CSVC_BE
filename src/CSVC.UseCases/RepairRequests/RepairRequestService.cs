@@ -17,7 +17,7 @@ namespace CSVC.UseCases.RepairRequests;
 
 public sealed class RepairRequestService(
     IRepository<RepairRequest> requests, IRepository<RepairRequestLine> lines, IRepairTaskRepository tasks, IRepairRequestSearchRepository search,
-    IRepository<RepairRequestAttempt> attempts, IRepository<DeviceDamageSession> sessions, IDamageSessionRepository damageSessions,
+    IRepository<RepairRequestAttempt> attempts, IRepository<DamageSessionRepairAssignee> taskAssignees, IRepository<DeviceDamageSession> sessions, IDamageSessionRepository damageSessions,
     IServiceOrderRepository orders, IServiceOrderService serviceOrders,
     IRepository<ServiceOrderDeviceHold> holds, IRepository<ExportDeviceGuard> exportGuards,
     IUnitOfWork uow, IInventoryTransaction transaction, ICurrentAccount current,
@@ -29,7 +29,7 @@ public sealed class RepairRequestService(
         Guid[] assigned = [];
         if (actor.Role == RoleCodes.EquipmentStaff)
         {
-            var tasks = await sessions.FindAsync(x => x.RepairAssigneeAccountId == actor.Id
+            var tasks = await sessions.FindAsync(x => x.RepairAssignees.Any(a => a.AccountId == actor.Id)
                 && x.RepairRequestLineId.HasValue, ct);
             var assignedLineIds = tasks.Select(x => x.RepairRequestLineId!.Value).ToArray();
             assigned = (await lines.FindAsync(x => assignedLineIds.Contains(x.Id), ct)).Select(x => x.RequestId).Distinct().ToArray();
@@ -90,8 +90,11 @@ public sealed class RepairRequestService(
         var assignedTasks = (await sessions.FindAsync(x => x.RepairRequestLineId.HasValue
                 && lineIds.Contains(x.RepairRequestLineId.Value), ct))
             .ToDictionary(x => x.RepairRequestLineId!.Value);
+        var taskIds = assignedTasks.Values.Select(x => x.Id).ToArray();
+        var team = (await taskAssignees.FindAsync(x => taskIds.Contains(x.DamageSessionId), ct))
+            .ToLookup(x => x.DamageSessionId, x => x.AccountId);
         var visible = actor.Role == RoleCodes.EquipmentStaff ? allLines.Where(x =>
-            assignedTasks.GetValueOrDefault(x.Id)?.RepairAssigneeAccountId == actor.Id).ToArray() : allLines;
+            assignedTasks.TryGetValue(x.Id, out var task) && team[task.Id].Contains(actor.Id)).ToArray() : allLines;
         if (visible.Length == 0 || actor.Role == RoleCodes.DepartmentStaff && request.DepartmentId != actor.DepartmentId)
             throw Missing();
         var history = await HistoryAsync(visible, ct);
@@ -103,7 +106,7 @@ public sealed class RepairRequestService(
         var openSessions = manager && open
             ? (await sessions.FindAsync(x => deviceIds.Contains(x.DeviceId) && x.ClosedAt == null, ct)).ToDictionary(x => x.DeviceId)
             : [];
-        var assigneeIds = assignedTasks.Values.Select(x => x.RepairAssigneeAccountId!.Value).Distinct().ToArray();
+        var assigneeIds = team.SelectMany(x => x).Distinct().ToArray();
         var assignees = (await uow.Accounts.FindAsync(x => assigneeIds.Contains(x.Id), ct)).ToDictionary(x => x.Id);
         var profileIds = assignees.Values.Select(x => x.UserProfileId).ToArray();
         var profiles = (await uow.UserProfiles.FindAsync(x => profileIds.Contains(x.Id), ct)).ToDictionary(x => x.Id);
@@ -116,14 +119,15 @@ public sealed class RepairRequestService(
             RepairTaskDetail? task = null;
             if (session is not null)
             {
-                var assignee = assignees[session.RepairAssigneeAccountId!.Value];
-                task = new(session.Id, assignee.AccountCode, profiles[assignee.UserProfileId].FullName,
+                var members = team[session.Id].Select(id => assignees[id])
+                    .OrderBy(x => x.AccountCode).Select(x => new RepairOption(x.AccountCode, profiles[x.UserProfileId].FullName)).ToArray();
+                task = new(session.Id, members[0].Code, members[0].Name,
                     session.RepairAssignedAt!.Value, session.ClosedAt.HasValue,
                     open && session.ClosedAt is null && !line.Stopped && actor.Role == RoleCodes.EquipmentStaff
-                    && session.RepairAssigneeAccountId == actor.Id && CanStart(documents));
+                    && team[session.Id].Contains(actor.Id) && CanStart(documents)) { Assignees = members };
             }
 
-            var canAssign = manager && open && !line.Stopped && documents.Count == 0;
+            var canAssign = manager && open && !line.Stopped;
             string? assignmentBlock = null;
             if (canAssign)
             {
@@ -186,23 +190,27 @@ public sealed class RepairRequestService(
             var manager = await ActorAsync(token, RoleCodes.EquipmentManager);
             var request = await LoadAsync(code, true, token);
             RequireOpen(request, input.Version);
-            var assignee = await uow.Accounts.GetActiveByCodeAsync(input.AssigneeCode, token);
-            if (assignee is null || (await uow.Roles.GetByIdAsync(assignee.RoleId, token))?.Code != RoleCodes.EquipmentStaff)
-                throw Invalid("Select an active equipment staff account.");
-            var profile = (await uow.UserProfiles.GetByIdAsync(assignee.UserProfileId, token))!;
-            await equipment.RequireMemberAsync(RoleCodes.EquipmentStaff, profile.DepartmentId, token);
+            var codes = input.AssigneeCodes ?? (input.AssigneeCode is { } legacyCode ? [legacyCode] : []);
+            if (codes.Count is < 1 or > 50 || codes.Any(x => string.IsNullOrWhiteSpace(x) || x.Length > 32))
+                throw Invalid("Chọn từ 1 đến 50 nhân viên phụ trách.");
+            var assigneeIds = new HashSet<Guid>();
+            foreach (var assigneeCode in codes)
+            {
+                var assignee = await uow.Accounts.GetActiveByCodeAsync(assigneeCode, token);
+                if (assignee is null || (await uow.Roles.GetByIdAsync(assignee.RoleId, token))?.Code != RoleCodes.EquipmentStaff)
+                    throw Invalid("Chọn tài khoản nhân viên quản trị thiết bị đang hoạt động.");
+                var profile = (await uow.UserProfiles.GetByIdAsync(assignee.UserProfileId, token))!;
+                await equipment.RequireMemberAsync(RoleCodes.EquipmentStaff, profile.DepartmentId, token);
+                if (!assigneeIds.Add(assignee.Id)) throw Invalid("Mỗi nhân viên chỉ được chọn một lần.");
+            }
             var selected = await lines.FindAsync(x => x.RequestId == request.Id && input.LineIds.Contains(x.Id), token);
             if (selected.Count != input.LineIds.Count) throw Invalid("Select distinct lines on this request.");
-            var lineIds = selected.Select(x => x.Id).ToArray();
-            if (await attempts.ExistsAsync(x => lineIds.Contains(x.LineId), token))
-                throw Conflict("A line with a repair attempt cannot be reassigned.");
+            if (selected.Any(x => x.Stopped)) throw Conflict("Task đã dừng xử lý.");
             await transaction.LockDevicesAsync(selected.Select(x => x.DeviceId), token);
             var now = clock.GetUtcNow();
             foreach (var line in selected)
             {
                 var device = await uow.Devices.GetByIdAsync(line.DeviceId, token) ?? throw Missing();
-                if (device.Quantity != 1 || device.Status != EntityStatus.Active || device.Condition == DeviceCondition.Missing)
-                    throw Conflict("Only a received, active device that is not missing can be assigned.");
                 var openSession = await damageSessions.FindOpenAsync(line.DeviceId, token);
                 var session = openSession ?? new DeviceDamageSession
                 {
@@ -210,20 +218,29 @@ public sealed class RepairRequestService(
                 };
                 if (await sessions.ExistsAsync(x => x.RepairRequestLineId == line.Id && x.Id != session.Id, token))
                     throw Conflict("This line already belongs to another damage session.");
-                if (openSession is not null)
+                var existingAssignment = openSession?.RepairRequestLineId == line.Id;
+                if (!existingAssignment)
                 {
-                    if (await IsAssignedElsewhereAsync(openSession, line.Id, token))
+                    if (device.Quantity != 1 || device.Status != EntityStatus.Active || device.Condition == DeviceCondition.Missing)
+                        throw Conflict("Chỉ phân công thiết bị đã tiếp nhận, đang hoạt động và không thất lạc.");
+                    if (openSession is not null && await IsAssignedElsewhereAsync(openSession, line.Id, token))
                         throw Conflict("The damage session is already assigned on another open request.");
-                    if (await damageSessions.HasActiveRepairAsync(openSession.Id, token))
+                    if (openSession is not null && await damageSessions.HasActiveRepairAsync(openSession.Id, token))
                         throw Conflict("Finish the active repair for this damage session before assigning it.");
-                    session.Version++;
+                    session.RepairAssignedByAccountId = manager.Id;
                 }
+                if (openSession is not null) session.Version++;
 
                 session.RepairRequestLineId = line.Id;
-                session.RepairAssigneeAccountId = assignee.Id;
-                session.RepairAssignedByAccountId = manager.Id;
+                session.RepairAssigneeAccountId = assigneeIds.First();
                 session.RepairAssignedAt = now;
                 if (openSession is null) await sessions.AddAsync(session, token);
+
+                var previous = await taskAssignees.FindAsync(x => x.DamageSessionId == session.Id, token);
+                await taskAssignees.DeleteRangeAsync(previous.Where(x => !assigneeIds.Contains(x.AccountId)), token);
+                var previousIds = previous.Select(x => x.AccountId).ToHashSet();
+                await taskAssignees.AddRangeAsync(assigneeIds.Where(id => !previousIds.Contains(id)).Select(id =>
+                    new DamageSessionRepairAssignee { DamageSessionId = session.Id, AccountId = id }), token);
             }
             request.Version++;
             return true;
@@ -237,7 +254,8 @@ public sealed class RepairRequestService(
             var session = await sessions.GetByIdAsync(taskId, token);
             if (session?.RepairRequestLineId is not { } lineId) throw Missing();
             var line = await lines.FirstOrDefaultAsync(x => x.Id == lineId && x.RequestId == request.Id, token) ?? throw Missing();
-            if (session.RepairAssigneeAccountId != actor.Id || session.RepairAssignedByAccountId is not { } managerId)
+            if (session.RepairAssignedByAccountId is not { } managerId
+                || !await taskAssignees.ExistsAsync(x => x.DamageSessionId == taskId && x.AccountId == actor.Id, token))
                 throw Forbidden();
             if (input.RequestId == Guid.Empty || !Enum.IsDefined(input.Method)) throw Invalid("Select a repair method.");
             var prior = await attempts.GetByIdAsync(input.RequestId, token);
@@ -289,8 +307,9 @@ public sealed class RepairRequestService(
 
             var selected = (await sessions.FindAsync(x => sessionIds.Contains(x.Id), token)).ToArray();
             if (selected.Length != sessionIds.Length) throw Missing();
-            if (selected.Any(x => x.RepairAssigneeAccountId != actor.Id || x.RepairRequestLineId is null
-                || x.RepairAssignedByAccountId is null)) throw Forbidden();
+            if (selected.Any(x => x.RepairRequestLineId is null || x.RepairAssignedByAccountId is null)
+                || (await taskAssignees.FindAsync(x => sessionIds.Contains(x.DamageSessionId) && x.AccountId == actor.Id, token)).Count != sessionIds.Length)
+                throw Forbidden();
 
             var approvers = selected.Select(x => x.RepairAssignedByAccountId!.Value).Distinct().ToArray();
             if (approvers.Length != 1)

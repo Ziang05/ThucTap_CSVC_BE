@@ -56,6 +56,7 @@ public sealed partial class ServiceOrderService
             var profile = await unitOfWork.UserProfiles.GetByIdAsync(receiver.UserProfileId, token) ?? throw Validation("Receiver profile is unavailable.");
             await equipment.RequireMemberAsync(role.Code, profile.DepartmentId, token);
             var selected = SelectItems(order, request.Items.Select(i => i.ItemNo));
+            RequireAssignedRepairItems(order, selected);
             if (selected.Any(i => !export.Items.Any(l => l.ServiceOrderItemId == i.Id))) throw Validation("Return items must belong to the selected export.");
             await transaction.LockDevicesAsync(selected.Select(i => i.DeviceId), token);
             var slip = new ExportReturnSlip { ExportSlipId = export.Id, SequenceNo = await orders.NextReturnSequenceAsync(export.Id, token),

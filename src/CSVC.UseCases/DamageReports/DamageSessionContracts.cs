@@ -51,7 +51,10 @@ public sealed record DamageSessionDto(Guid Id, string DeviceCode, string DeviceN
 }
 
 public sealed record DamageSessionAssignmentDto(string AssigneeCode, string AssigneeName, DateTimeOffset AssignedAt,
-    string RequestCode, bool RequestClosed);
+    string RequestCode, bool RequestClosed)
+{
+    public IReadOnlyList<CSVC.UseCases.RepairRequests.RepairOption> Assignees { get; init; } = [];
+}
 
 public enum DamageSessionRepairBlock { ActiveRepair, AwaitingReturn, DeviceBusy, DeviceUnavailable }
 

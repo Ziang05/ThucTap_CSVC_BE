@@ -124,6 +124,7 @@ public sealed partial class ServiceOrderService
                 if (item.DamageSessionId is { } sessionId)
                 {
                     await RequireOpenDamageSessionAsync(device.Id, sessionId, token);
+                    await RequireUnassignedRepairSessionAsync(sessionId, token);
                     if (await damageSessions.HasActiveRepairAsync(sessionId, token))
                         throw Conflict("DAMAGE_SESSION_ACTIVE_REPAIR", "An active repair already covers this damage session.");
                 }
