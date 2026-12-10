@@ -43,12 +43,13 @@ public sealed class PmmsRequestLine
     [Range(typeof(decimal), "0.001", "1000000")] public decimal Quantity { get; init; } = 1;
     [Required, StringLength(32)] public string Unit { get; init; } = "Cai";
     [StringLength(64)] public string? CategoryCode { get; init; }
+    [StringLength(32), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MaterialCode { get; init; }
     [StringLength(32)] public string? DeviceCode { get; init; }
     [StringLength(64)] public string? DamageReportCode { get; init; }
     [EnumDataType(typeof(EquipmentSpecialization))] public EquipmentSpecialization Specialization { get; init; }
 }
 
-public sealed class ProcurementQuery
+public class ProcurementQuery
 {
     public bool TasksOnly { get; init; }
     [StringLength(32)] public string? ParentRequestCode { get; init; }
@@ -81,11 +82,13 @@ public sealed record ProcurementLineDto(string SourceLineCode, ProcurementLineKi
 {
     public bool CatalogMissing { get; init; }
     public string? MaterialCode { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TaskCode { get; init; }
 }
 public sealed record RequestDeviceBinding(string SourceLineCode, string DeviceCode, string? CategoryCode = null,
     string? ExecutionMethod = null, string? DamageReportCode = null)
 {
     public string? SpecializedHandlingReason { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TaskCode { get; init; }
 }
 public sealed record RequestDocumentDto(RequestDocumentKind Kind, string DocumentCode, string Status, bool Executed, bool Open,
     IReadOnlyList<RequestDeviceBinding> Bindings, IReadOnlyList<RequestMaterialBinding>? MaterialBindings = null);
@@ -97,6 +100,7 @@ public sealed record ProcurementDetail(ProcurementSummary Summary, bool IsSimula
     string? Notes, string? MappingIssue, string? PendingSourcePayload, string? Result, string? ResultReason, DateTimeOffset? ClosedAt,
     IReadOnlyList<ProcurementLineDto> Lines, IReadOnlyList<RequestDocumentDto> Documents, bool CanCancel)
 {
+    public bool HasFulfillmentPlan { get; init; }
     public bool CanSplit { get; init; }
     public IReadOnlyList<ProcurementSummary> Tasks { get; init; } = [];
     public RequestAssignmentDto? Assignment { get; init; }
@@ -124,6 +128,7 @@ public sealed class SourceTaskPlan
 {
     [Required, StringLength(200)] public string Title { get; init; } = "";
     [Required, MinLength(1), MaxLength(100)] public List<string> SourceLineCodes { get; init; } = [];
+    [StringLength(32), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AssigneeAccountCode { get; init; }
 }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class AssignSourceRequest
@@ -155,10 +160,16 @@ public sealed record ProcurementStockLine(string SourceLineCode, string Descript
     public decimal StockQuantity { get; init; }
     public bool CatalogMissing { get; init; }
     public IReadOnlyList<ProcurementStockPosition> Positions { get; init; } = [];
+    public decimal StockFulfillmentQuantity { get; init; }
+    public decimal PurchaseTargetQuantity { get; init; }
+    public decimal ReceivedQuantity { get; init; }
+    public decimal RemainingPurchaseQuantity { get; init; }
+    public IReadOnlyList<string> SelectedDeviceCodes { get; init; } = [];
 }
 public sealed record ProcurementStockPosition(string LocationCode, decimal Quantity);
 public sealed record ProcurementStock(bool CanAllocate, IReadOnlyList<ProcurementStockLine> Lines)
 {
+    public bool HasFulfillmentPlan { get; init; }
     public IReadOnlyList<ProcurementStockLine> MaterialLines { get; init; } = [];
     public bool CanAllocateEquipment { get; init; }
     public bool CanAllocateMaterials { get; init; }
@@ -241,6 +252,7 @@ public interface IPmmsRequestSource
 }
 public interface IProcurementRequestRepository
 {
+    Task<PagedResult<ProcurementTaskLineKey>> TaskLineKeysAsync(ProcurementTaskLineQuery query, CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null);
     Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct, string? departmentCode = null, Guid? assigneeId = null);
     Task<ProcurementRequest?> GetAsync(string code, bool tracked, CancellationToken ct);
     Task<ProcurementRequest?> GetBySourceAsync(string source, string externalCode, CancellationToken ct);
@@ -249,6 +261,12 @@ public interface IProcurementRequestRepository
 }
 public interface IProcurementRequestService
 {
+    Task<ProcurementDocumentPreview> PreviewDocumentAsync(ProcurementDocumentSelection input, CancellationToken ct);
+    Task<ProcurementCreatedDocument> CreateDocumentAsync(CreateProcurementDocument input, CancellationToken ct);
+    Task SaveStockFulfillmentAsync(string code, SaveStockFulfillment input, CancellationToken ct);
+    Task<PagedResult<ProcurementDeviceOption>> StockDevicesAsync(string code, string sourceLineCode, ProcurementDeviceQuery query, CancellationToken ct);
+    Task<PagedResult<ProcurementTaskLineDto>> TaskLinesAsync(ProcurementTaskLineQuery query, CancellationToken ct);
+    Task<IReadOnlyList<ProcurementReceivedDevice>> ReceivedDevicesAsync(string code, CancellationToken ct);
     Task<int> ResolveCatalogsAsync(string code, ResolveRequestCatalogs request, CancellationToken ct);
     Task<IReadOnlyList<RequestAssigneeDto>> TaskAssigneesAsync(CancellationToken ct);
     Task SplitAsync(string code, SplitSourceRequest request, CancellationToken ct);
@@ -271,6 +289,9 @@ public interface IProcurementRequestService
 }
 public interface IProcurementWorkflow
 {
+    Task PrepareStockAllocationAsync(string? sourceCode, string sourceLineCode, CSVC.Core.Devices.Device device, Guid targetDepartmentId, Guid actorId, CancellationToken ct);
+    Task RequireMaterialReservationsAsync(CSVC.Core.Materials.MaterialDocument document, CancellationToken ct, Guid? replacingPlanForTask = null);
+    Task ReleaseStockReservationsAsync(ProcurementRequest request, CancellationToken ct);
     Task<IReadOnlyList<ProcurementLineDto>> LinesAsync(ProcurementRequest request, CancellationToken ct);
     Task<ProcurementStock> StockAsync(ProcurementRequest request, CancellationToken ct);
     // Called inside the same inventory transaction as the document write.

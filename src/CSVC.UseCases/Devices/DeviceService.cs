@@ -145,6 +145,8 @@ public sealed partial class DeviceService(
             Validate(request);
             var key = ValidateDeviceCode(Uri.UnescapeDataString(deviceCode));
             var device = await unitOfWork.Devices.FirstOrDefaultTrackedAsync(x => x.DeviceCode == key, token) ?? throw Missing();
+            if (await unitOfWork.DeviceOperationHolds.IsProcurementReservedAsync(device.Id, token))
+                throw Conflict("DEVICE_BUSY", "The device is reserved for a purchase task and can only be allocated to its requesting department.");
             var currentCategory = (await unitOfWork.DeviceCategories.GetByIdAsync(device.CategoryId, token))!;
             var currentManufacturer = device.ManufacturerId is { } manufacturerId ? await unitOfWork.Manufacturers.GetByIdAsync(manufacturerId, token) : null;
             var currentArea = device.AreaId is { } areaId ? await unitOfWork.Areas.GetByIdAsync(areaId, token) : null;
@@ -212,7 +214,10 @@ public sealed partial class DeviceService(
             var bindings = new List<RequestDeviceBinding>();
             foreach (var item in request.Items)
             {
-                  await PutIntoUseCoreAsync(actor, item.DeviceCode, item, token, batch: true);
+                var stockDevice = await unitOfWork.Devices.FirstOrDefaultAsync(d => d.DeviceCode == NormalizeCode(item.DeviceCode), token) ?? throw Missing();
+                await procurement.PrepareStockAllocationAsync(request.SourceRequestCode, item.SourceLineCode, stockDevice,
+                    await equipment.RequireConfiguredAsync(token), actor.AccountId, token);
+                await PutIntoUseCoreAsync(actor, item.DeviceCode, item, token, batch: true);
                 var device = (await unitOfWork.Devices.FirstOrDefaultAsync(d => d.DeviceCode == NormalizeCode(item.DeviceCode), token))!;
                 bindings.Add(new(item.SourceLineCode, device.DeviceCode, (await unitOfWork.DeviceCategories.GetByIdAsync(device.CategoryId, token))!.DisplayCode));
             }
@@ -221,6 +226,17 @@ public sealed partial class DeviceService(
                 await equipment.RequireConfiguredAsync(token), bindings, actor.AccountId, token);
             await unitOfWork.CommitAsync(token);
             await procurement.RefreshPurchaseForDocumentAsync(RequestDocumentKind.InternalUse, useCode, actor.AccountId, token);
+            return true;
+        }, ct);
+
+    // The procurement coordinator has already validated the sources and transferred
+    // their holds under this same inventory transaction. Keep audit identities per device.
+    public Task PutSelectedIntoUseAsync(IReadOnlyList<PutDeviceIntoUseItem> items, CancellationToken ct)
+        => transaction.ExecuteAsync(async token => {
+            var actor = await RequireActorAsync(true, token);
+            if (items.Count is < 1 or > 200 || items.Any(i => i is null) || items.Select(i => NormalizeCode(i.DeviceCode)).Distinct().Count() != items.Count)
+                throw Validation("Select 1 to 200 distinct internal-use devices.");
+            foreach (var item in items) await PutIntoUseCoreAsync(actor, item.DeviceCode, item, token, batch: true);
             return true;
         }, ct);
 

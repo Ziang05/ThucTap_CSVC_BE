@@ -132,7 +132,7 @@ public sealed class DedicatedRepositoryTests
         var context = scope.ServiceProvider.GetRequiredService<CsvcDbContext>();
         var script = context.Database.GenerateCreateScript();
 
-        Assert.Equal(62 + 18 + 2 + 3, context.Model.GetEntityTypes().Count());
+        Assert.Equal(62 + 18 + 2 + 3 + 1, context.Model.GetEntityTypes().Count());
         Assert.Contains("CREATE TABLE device_damage_sessions", script);
         Assert.Contains("CREATE TABLE damage_report_decisions", script);
         Assert.Contains("CREATE TABLE damage_session_inspections", script);
@@ -140,7 +140,7 @@ public sealed class DedicatedRepositoryTests
         Assert.Contains("CREATE TABLE device_maintenance_periods", script);
         foreach (var table in new[] { "inventory_slips", "inventory_plan_revisions", "inventory_plan_items", "inventory_revision_assignees", "inventory_results", "inventory_item_history", "inventory_history", "inventory_notice_policies", "inventory_notice_policy_history", "inventory_notifications" })
             Assert.Contains($"CREATE TABLE {table}", script);
-        foreach (var table in new[] { "procurement_requests", "procurement_request_lines", "procurement_request_events", "procurement_document_links" })
+        foreach (var table in new[] { "procurement_requests", "procurement_request_lines", "procurement_request_events", "procurement_document_links", "procurement_stock_reservations" })
             Assert.Contains($"CREATE TABLE {table}", script);
         foreach (var table in new[] { "damage_reports", "damage_report_contexts", "damage_report_pending_devices", "damage_report_receptions", "damage_report_evidence", "damage_report_history", "damage_report_requests", "equipment_settings", "equipment_settings_history", "service_order_device_holds", "export_device_guards", "export_return_slips", "export_return_slip_items", "export_return_history", "service_orders", "service_order_items", "repair_item_details", "export_slips", "export_slip_items", "service_order_history", "export_history" })
             Assert.Contains($"CREATE TABLE {table}", script);

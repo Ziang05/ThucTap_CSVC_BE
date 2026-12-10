@@ -138,7 +138,7 @@ public sealed class DeviceQuantityApiTests
         await f.Approve(receipt.ReceiptCode);
         Assert.Equal(0, (await f.GetDevice(created.DeviceCode)).Quantity);
         await f.Complete(receipt.ReceiptCode);
-        Assert.Equal(registered with { Quantity = 1, Availability = DeviceAvailability.Available, UseState = CSVC.Core.Devices.DeviceUseState.InStorage }, await f.GetDevice(created.DeviceCode));
+        Assert.Equivalent(registered with { Quantity = 1, Availability = DeviceAvailability.Available, UseState = CSVC.Core.Devices.DeviceUseState.InStorage }, await f.GetDevice(created.DeviceCode), strict: true);
     }
 
     [PostgreSqlFact]

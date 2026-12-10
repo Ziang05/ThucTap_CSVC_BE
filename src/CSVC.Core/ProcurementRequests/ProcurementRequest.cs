@@ -47,6 +47,7 @@ public sealed class ProcurementRequest
     public Guid? ParentRequestId { get; set; }
     public ProcurementRequest? ParentRequest { get; set; }
     public string? TaskGroupKey { get; set; }
+    public DateTimeOffset? StockPlanConfirmedAt { get; set; }
     public ICollection<ProcurementRequest> Tasks { get; set; } = new List<ProcurementRequest>();
     public ICollection<ProcurementRequestLine> Lines { get; set; } = new List<ProcurementRequestLine>();
 }
@@ -55,6 +56,9 @@ public sealed class ProcurementRequestLine
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid RequestId { get; set; }
+    // Unique across tasks: a source line is assigned whole, never split by quantity.
+    public Guid? SourceRequestLineId { get; set; }
+    public decimal StockFulfillmentQuantity { get; set; }
     public required string SourceLineCode { get; set; }
     public ProcurementLineKind Kind { get; set; }
     public required string Description { get; set; }
@@ -64,6 +68,17 @@ public sealed class ProcurementRequestLine
     public string? DeviceCode { get; set; }
     public string? DamageReportCode { get; set; }
     public EquipmentSpecialization Specialization { get; set; }
+}
+
+public sealed class ProcurementStockReservation
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid RequestId { get; set; }
+    public Guid RequestLineId { get; set; }
+    public Guid? DeviceId { get; set; }
+    public Guid? MaterialId { get; set; }
+    public decimal Quantity { get; set; }
+    public decimal ConsumedQuantity { get; set; }
 }
 
 public sealed class ProcurementRequestEvent

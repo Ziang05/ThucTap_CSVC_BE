@@ -8,6 +8,7 @@ public interface IDeviceTransferService
     Task<PagedResult<DeviceTransferDto>> ListAsync(DeviceTransferListQuery query, CancellationToken cancellationToken);
     Task<DeviceTransferDto> GetAsync(string transferCode, CancellationToken cancellationToken);
     Task<DeviceTransferDto> CreateAsync(CreateDeviceTransferRequest request, CancellationToken cancellationToken);
+    Task<DeviceTransferDto> CreateSelectedAsync(CreateDeviceTransferRequest request, CancellationToken cancellationToken);
     Task UpdateAsync(string transferCode, UpdateDeviceTransferRequest request, CancellationToken cancellationToken);
     Task DecideAsync(string transferCode, bool approve, TransferDecisionRequest request, CancellationToken cancellationToken);
     Task ConfirmReceiptIntentAsync(string transferCode, bool accept, TransferDecisionRequest request, CancellationToken cancellationToken);

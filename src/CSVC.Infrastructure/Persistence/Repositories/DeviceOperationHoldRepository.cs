@@ -6,6 +6,8 @@ namespace CSVC.Infrastructure.Persistence.Repositories;
 
 public sealed class DeviceOperationHoldRepository(CsvcDbContext context) : IDeviceOperationHoldRepository
 {
+    public Task<bool> IsProcurementReservedAsync(Guid deviceId, CancellationToken cancellationToken = default)
+        => context.DeviceOperationHolds.AnyAsync(h => h.DeviceId == deviceId && h.OperationKind == DeviceOperationKind.Procurement, cancellationToken);
     public Task<bool> ExistsForDeviceAsync(Guid deviceId, CancellationToken cancellationToken = default)
         => context.DeviceOperationHolds.AsNoTracking().AnyAsync(x => x.DeviceId == deviceId, cancellationToken);
 

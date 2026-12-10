@@ -22,7 +22,11 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
     IRepository<ProcurementRequestEvent> events, IUnitOfWork uow, IServiceOrderRepository services,
     IEquipmentDepartmentPolicy equipment, TimeProvider clock,
     CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow,
-    IRepository<ProcurementRequest> requestRecords, IRequestAssignmentPolicy assignment) : IProcurementWorkflow
+    IRepository<ProcurementRequest> requestRecords, IRequestAssignmentPolicy assignment,
+    IRepository<ProcurementStockReservation> stockReservations,
+    IRepository<CSVC.Core.Materials.MaterialBalance> materialBalances,
+    IRepository<CSVC.Core.Materials.MaterialLocation> materialLocations,
+    IRepository<CSVC.Core.Materials.MaterialWarehouse> materialWarehouses) : IProcurementWorkflow
 {
     public async Task AttachAsync(string? sourceCode, RequestDocumentKind kind, string documentCode, Guid departmentId,
         IReadOnlyList<RequestDeviceBinding> inputs, Guid actorId, CancellationToken ct)
@@ -77,13 +81,21 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
             var count = bindings.Count(b => b.SourceLineCode == line.SourceLineCode);
             var previouslyReceived = documents.Where(d => d.Kind == RequestDocumentKind.Receipt && d.Executed)
                 .SelectMany(d => d.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode);
-            if (kind == RequestDocumentKind.Receipt ? count + previouslyReceived > line.Quantity : count != line.Quantity)
+            if (kind == RequestDocumentKind.Receipt ? count + previouslyReceived > line.Quantity - (request.StockPlanConfirmedAt is null ? 0 : line.StockFulfillmentQuantity) : count != line.Quantity)
                 throw Invalid("The receipt may cover the missing stock; allocation and repair must cover the entire request at once.");
         }
         if (kind == RequestDocumentKind.Receipt && documents.Any(d => (d.Kind == RequestDocumentKind.Allocation || d.Kind == RequestDocumentKind.InternalUse) && (d.Open || d.Executed)))
             throw Conflict("SOURCE_ALLOCATION_ALREADY_STARTED", "Prepare all incoming goods before creating the allocation.");
         if (kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse)
         {
+            if (request.StockPlanConfirmedAt is not null)
+            {
+                var reservedIds = (await stockReservations.FindAsync(r => r.RequestId == request.Id && r.DeviceId != null, ct)).Select(r => r.DeviceId).ToArray();
+                var stockCodes = (await uow.Devices.FindAsync(d => reservedIds.Contains(d.Id), ct)).Select(d => d.DeviceCode).ToHashSet();
+                var receivedCodes = documents.Where(d => d.Kind == RequestDocumentKind.Receipt && d.Status == "Completed").SelectMany(d => d.Bindings).Select(b => b.DeviceCode).ToHashSet();
+                if (bindings.Any(b => !stockCodes.Contains(b.DeviceCode) && !receivedCodes.Contains(b.DeviceCode)))
+                    throw Invalid("Allocate only the selected stock fulfillment and the equipment received for this task.");
+            }
             if (documents.Any(d => d.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse && (d.Open || d.Executed)))
                 throw Conflict("SOURCE_DOCUMENT_ALREADY_EXISTS", "The request already has an allocation or internal-use record.");
             var receipts = documents.Where(d => d.Kind == RequestDocumentKind.Receipt && (d.Open || d.Executed)).ToArray();
@@ -127,6 +139,7 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
         }
         foreach (var link in await links.FindAsync(l => l.RequestId == request.Id, ct))
         {
+            if (link.Kind is RequestDocumentKind.MaterialReceipt or RequestDocumentKind.MaterialIssue or RequestDocumentKind.MaterialReturn) continue;
             string status; bool executed, open;
             if (link.Kind == RequestDocumentKind.Receipt)
             {
@@ -159,8 +172,8 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
     }
     public async Task RefreshPurchaseForDocumentAsync(RequestDocumentKind kind, string documentCode, Guid actorId, CancellationToken ct)
     {
-        var link = await links.FirstOrDefaultAsync(link => link.Kind == kind && link.DocumentCode == documentCode, ct);
-        if (link is not null) await RefreshPurchaseAsync(link.RequestId, actorId, ct);
+        foreach (var link in await links.FindAsync(link => link.Kind == kind && link.DocumentCode == documentCode, ct))
+            await RefreshPurchaseAsync(link.RequestId, actorId, ct);
     }
 
     public async Task RefreshPurchaseAsync(Guid requestId, Guid actorId, CancellationToken ct)
@@ -172,6 +185,7 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
         var request = (await requests.GetAsync(record.DisplayCode, true, ct))!;
         if (request.Tasks.Count > 0) return;
         var documents = await DocumentsAsync(request, ct);
+        if (request.StockPlanConfirmedAt is not null) await ReconcileStockReservationsAsync(request, documents, ct);
         if (request.RequestType == ProcurementRequestType.Repair)
         {
             // Current repair requests finish atomically with receiver acceptance.
@@ -191,18 +205,17 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
         var hasEquipment = request.Lines.Any(line => line.Kind == ProcurementLineKind.Equipment);
         var hasMaterials = request.Lines.Any(line => line.Kind == ProcurementLineKind.Material);
         if (!hasEquipment && !hasMaterials) return;
-        var allocation = documents.SingleOrDefault(document => document.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse
-            && (document.Open || document.Executed));
-        var materialIssue = documents.SingleOrDefault(document => document.Kind == RequestDocumentKind.MaterialIssue && (document.Open || document.Executed));
-        var equipmentReceived = !hasEquipment || allocation is { Status: "Completed" };
-        var materialReceived = !hasMaterials || materialIssue is { Status: "Completed" };
-        var equipmentHandoverReady = !hasEquipment || allocation is { Status: "Approved" or "Completed" };
-        var materialHandoverReady = !hasMaterials || materialIssue is { Executed: true };
+        var allocations = documents.Where(document => document.Kind is RequestDocumentKind.Allocation or RequestDocumentKind.InternalUse && (document.Open || document.Executed)).ToArray();
+        var materialIssues = documents.Where(document => document.Kind == RequestDocumentKind.MaterialIssue && (document.Open || document.Executed)).ToArray();
+        var equipmentReceived = request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment).All(line => allocations.Where(d => d.Status == "Completed").SelectMany(d => d.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode) == line.Quantity);
+        var materialReceived = request.Lines.Where(l => l.Kind == ProcurementLineKind.Material).All(line => materialIssues.Where(d => d.Status == "Completed").SelectMany(d => d.MaterialBindings ?? []).Where(b => b.SourceLineCode == line.SourceLineCode).Sum(b => b.Quantity) == line.Quantity);
+        var equipmentHandoverReady = request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment).All(line => allocations.Where(d => d.Status is "Approved" or "Completed").SelectMany(d => d.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode) == line.Quantity);
+        var materialHandoverReady = request.Lines.Where(l => l.Kind == ProcurementLineKind.Material).All(line => materialIssues.Where(d => d.Executed).SelectMany(d => d.MaterialBindings ?? []).Where(b => b.SourceLineCode == line.SourceLineCode).Sum(b => b.Quantity) == line.Quantity);
         var complete = equipmentReceived && materialReceived && !request.Lines.Any(line => line.Kind == ProcurementLineKind.Service)
             && !documents.Any(document => document.Open) && !request.RequiresReview && request.MappingIssue is null;
         ProcurementRequestStatus next;
         if (complete) next = ProcurementRequestStatus.Completed;
-        else if (allocation is not null || materialIssue is not null)
+        else if (allocations.Length > 0 || materialIssues.Length > 0)
             next = hasEquipment && hasMaterials && !(equipmentHandoverReady && materialHandoverReady)
                 ? ProcurementRequestStatus.AwaitingHandover : ProcurementRequestStatus.AwaitingReceipt;
         else if (documents.Any(document => document.Kind is RequestDocumentKind.Receipt or RequestDocumentKind.MaterialReceipt && document.Status == "Completed")
@@ -232,9 +245,15 @@ public sealed partial class ProcurementWorkflow(IProcurementRequestRepository re
 
     public async Task RequireAllocationStockAsync(string allocationCode, CancellationToken ct)
     {
-        var link = await links.FirstOrDefaultAsync(l => l.Kind == RequestDocumentKind.Allocation && l.DocumentCode == allocationCode, ct);
-        if (link is null) return;
-        var bindings = ProcurementJson.Read<RequestDeviceBinding[]>(link.BindingsJson);
+        var allocations = await links.FindAsync(l => l.Kind == RequestDocumentKind.Allocation && l.DocumentCode == allocationCode, ct);
+        if (allocations.Count == 0) return;
+        foreach (var link in allocations)
+        {
+            var source = (await requestRecords.GetByIdAsync(link.RequestId, ct))!;
+            if (source.RequiresReview || source.MappingIssue is not null || source.Status is ProcurementRequestStatus.Cancelled or ProcurementRequestStatus.Completed)
+                throw Conflict("SOURCE_REQUEST_NOT_READY", "Resolve every linked source task before handing over equipment.");
+        }
+        var bindings = allocations.SelectMany(l => ProcurementJson.Read<RequestDeviceBinding[]>(l.BindingsJson)).ToArray();
         var codes = bindings.Select(binding => binding.DeviceCode).ToArray();
         var departmentId = await equipment.RequireConfiguredAsync(ct);
         var devices = await uow.Devices.FindAsync(device => codes.Contains(device.DeviceCode), ct);

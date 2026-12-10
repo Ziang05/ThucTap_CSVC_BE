@@ -49,13 +49,15 @@ public sealed class RequestAssignmentPolicy(IProcurementRequestRepository reques
     public async Task<bool> RequireDocumentAsync(RequestDocumentKind kind, string code, Guid actorId, CancellationToken ct, bool allowClosed = false)
     {
         var key = CSVC.Core.Common.BusinessCode.Normalize(code);
-        var link = await links.FirstOrDefaultAsync(l => l.Kind == kind && l.DocumentCode == key, ct);
-        if (link is not null) await RequireIdAsync(link.RequestId, actorId, ct, allowClosed);
-        return link is not null;
+        var documentLinks = await links.FindAsync(l => l.Kind == kind && l.DocumentCode == key, ct);
+        foreach (var link in documentLinks) await RequireIdAsync(link.RequestId, actorId, ct, allowClosed);
+        return documentLinks.Count > 0;
     }
     public async Task RequireMaterialAsync(MaterialDocument document, Guid actorId, CancellationToken ct)
     {
         await RequireIdAsync(document.ProcurementRequestId, actorId, ct);
+        foreach (var link in await links.FindAsync(l => l.DocumentCode == document.Code && (l.Kind == RequestDocumentKind.MaterialReceipt || l.Kind == RequestDocumentKind.MaterialIssue), ct))
+            if (link.RequestId != document.ProcurementRequestId) await RequireIdAsync(link.RequestId, actorId, ct);
         if (document.ServiceOrderId is { } serviceId)
         {
             var service = await services.GetByIdAsync(serviceId, ct);

@@ -25,7 +25,8 @@ public sealed partial class MaterialService(MaterialAccess access, IMaterialStor
     IRepository<CSVC.Core.ProcurementRequests.ProcurementRequestEvent> requestEvents,
     IDeviceReservationPolicy reservations,
     IRepository<CSVC.Core.ServiceOrders.ServiceOrderDeviceHold> serviceHolds, IRepository<CSVC.Core.ServiceOrders.ExportDeviceGuard> exportGuards,
-    TimeProvider clock, IRequestAssignmentPolicy assignment, IProcurementWorkflow procurement) : IMaterialService
+    TimeProvider clock, IRequestAssignmentPolicy assignment, IProcurementWorkflow procurement,
+    IRepository<CSVC.Core.ProcurementRequests.ProcurementRequestLine> sourceLines) : IMaterialService
 {
     private static void RequireRecorder(MaterialActor actor) { if (!actor.Staff) throw MaterialErrors.Forbidden("Only QTTB employees may record material operations."); }
     private static string Code(string? value) => BusinessCode.Normalize(value) ?? "";

@@ -46,7 +46,13 @@ public sealed class ProcurementRequestLineConfiguration : IEntityTypeConfigurati
 {
     public void Configure(EntityTypeBuilder<ProcurementRequestLine> b)
     {
-        b.ToTable("procurement_request_lines", t => t.HasCheckConstraint("ck_procurement_line_quantity", "quantity > 0")); b.HasKey(x => x.Id); b.Property(x => x.Id).ValueGeneratedNever();
+        b.ToTable("procurement_request_lines", t => {
+            t.HasCheckConstraint("ck_procurement_line_quantity", "quantity > 0");
+            t.HasCheckConstraint("ck_procurement_stock_fulfillment", "stock_fulfillment_quantity >= 0 AND stock_fulfillment_quantity <= quantity");
+        }); b.HasKey(x => x.Id); b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.StockFulfillmentQuantity).HasPrecision(18, 3).HasDefaultValue(0m);
+        b.HasOne<ProcurementRequestLine>().WithMany().HasForeignKey(x => x.SourceRequestLineId).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => x.SourceRequestLineId).IsUnique().HasFilter("source_request_line_id IS NOT NULL");
         b.Property(x => x.SourceLineCode).HasMaxLength(64).IsRequired(); b.HasIndex(x => new { x.RequestId, x.SourceLineCode }).IsUnique();
         b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(16); b.Property(x => x.Specialization).HasConversion<string>().HasMaxLength(16);
         b.Property(x => x.Description).HasMaxLength(1000).IsRequired(); b.Property(x => x.Quantity).HasPrecision(18, 3); b.Property(x => x.Unit).HasMaxLength(32).IsRequired();
@@ -75,9 +81,29 @@ public sealed class ProcurementDocumentLinkConfiguration : IEntityTypeConfigurat
     {
         b.ToTable("procurement_document_links"); b.HasKey(x => x.Id); b.Property(x => x.Id).ValueGeneratedNever();
         b.Property(x => x.Kind).HasConversion<string>().HasMaxLength(16); b.Property(x => x.DocumentCode).HasMaxLength(64).IsRequired(); b.Property(x => x.BindingsJson).HasColumnType("jsonb");
-        b.HasIndex(x => new { x.Kind, x.DocumentCode }).IsUnique(); b.HasIndex(x => x.RequestId);
+        b.HasIndex(x => new { x.Kind, x.DocumentCode, x.RequestId }).IsUnique(); b.HasIndex(x => x.RequestId);
         b.HasOne<ProcurementRequest>().WithMany().HasForeignKey(x => x.RequestId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<Account>().WithMany().HasForeignKey(x => x.LinkedByAccountId).OnDelete(DeleteBehavior.Restrict);
+        ProcurementColumnNames.Apply(b.Metadata);
+    }
+}
+
+public sealed class ProcurementStockReservationConfiguration : IEntityTypeConfiguration<ProcurementStockReservation>
+{
+    public void Configure(EntityTypeBuilder<ProcurementStockReservation> b)
+    {
+        b.ToTable("procurement_stock_reservations", t => {
+            t.HasCheckConstraint("ck_procurement_reservation_kind", "(device_id IS NOT NULL AND material_id IS NULL AND quantity = 1) OR (device_id IS NULL AND material_id IS NOT NULL)");
+            t.HasCheckConstraint("ck_procurement_reservation_quantity", "quantity > 0 AND consumed_quantity >= 0 AND consumed_quantity <= quantity");
+        });
+        b.HasKey(x => x.Id); b.Property(x => x.Id).ValueGeneratedNever();
+        b.Property(x => x.Quantity).HasPrecision(18, 3); b.Property(x => x.ConsumedQuantity).HasPrecision(18, 3);
+        b.HasOne<ProcurementRequest>().WithMany().HasForeignKey(x => x.RequestId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<ProcurementRequestLine>().WithMany().HasForeignKey(x => x.RequestLineId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<CSVC.Core.Devices.Device>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne<CSVC.Core.Materials.MaterialItem>().WithMany().HasForeignKey(x => x.MaterialId).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => x.DeviceId).IsUnique().HasFilter("device_id IS NOT NULL AND consumed_quantity = 0");
+        b.HasIndex(x => new { x.RequestLineId, x.MaterialId }).IsUnique().HasFilter("material_id IS NOT NULL");
         ProcurementColumnNames.Apply(b.Metadata);
     }
 }

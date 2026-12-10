@@ -30,6 +30,9 @@ public sealed partial class MaterialService
             await documents.AddAsync(doc, token);
             await DocumentAuditAsync(doc, actor, "CREATED", null, null, null, token);
             if (doc.ProcurementRequestId is { } sourceId) await procurement.RefreshPurchaseAsync(sourceId, actor.Id, token);
+            // Composed procurement writes keep the outer transaction open, but the
+            // normal detail reader still needs the newly created aggregate flushed.
+            await uow.CommitAsync(token);
             return doc.Code;
         }, ct);
         return await GetDocumentAsync(code, ct);
@@ -138,6 +141,7 @@ public sealed partial class MaterialService
             throw MaterialErrors.Invalid("Submitted returns are reviewed by QTTB; their source lines cannot be rewritten.");
         if (doc.PostedAt is not null || doc.Status is not (MaterialDocumentStatus.Ready or MaterialDocumentStatus.PendingApproval) || doc.Kind != input.Kind) throw MaterialErrors.Invalid("Only unposted, unapproved documents can be edited; their kind is immutable.");
         Version(doc.Version, input.Version); RequireRecorder(actor);
+        await procurement.PreventLinkedEditAsync(doc.Kind == MaterialDocumentKind.Receipt ? CSVC.Core.ProcurementRequests.RequestDocumentKind.MaterialReceipt : CSVC.Core.ProcurementRequests.RequestDocumentKind.MaterialIssue, doc.Code, token);
         var before = ProcurementRequests.ProcurementJson.Write(new { doc.Reason, doc.Version, doc.Reference, doc.Lines });
         await documentLines.DeleteRangeAsync(doc.Lines, token); doc.Lines.Clear();
         await FillDocumentAsync(doc, input, actor, token); doc.Version++;
@@ -205,10 +209,12 @@ public sealed partial class MaterialService
         else throw MaterialErrors.Invalid("Unknown material action.");
         doc.Version++; await DocumentAuditAsync(doc, actor, action.ToUpperInvariant(), input.RequestId, hash, before, token, input.Reason);
         if (doc.ProcurementRequestId is { } requestId) await procurement.RefreshPurchaseAsync(requestId, actor.Id, token);
+        await procurement.RefreshPurchaseForDocumentAsync(doc.Kind == MaterialDocumentKind.Receipt ? CSVC.Core.ProcurementRequests.RequestDocumentKind.MaterialReceipt : CSVC.Core.ProcurementRequests.RequestDocumentKind.MaterialIssue, doc.Code, actor.Id, token);
         return true;
     }, ct);
     private async Task PostAsync(MaterialDocument doc, MaterialActor actor, CancellationToken ct)
     {
+        await procurement.RequireMaterialReservationsAsync(doc, ct);
         var cache = new Dictionary<(Guid, Guid), MaterialBalance>();
         async Task Move(MaterialDocumentLine line, Guid locationId, decimal delta, int leg)
         {

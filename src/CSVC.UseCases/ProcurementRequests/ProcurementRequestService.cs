@@ -22,7 +22,16 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
     CSVC.UseCases.Materials.IMaterialWorkflow materialWorkflow, IRequestAssignmentPolicy assignment,
     CSVC.UseCases.ServiceOrders.IServiceOrderService repairExecution,
     CSVC.UseCases.DeviceTransfers.IDeviceTransferService purchaseDelivery,
-    IRepository<CSVC.Core.Materials.MaterialItem> materialCatalog, IRepository<CSVC.Core.Materials.MaterialUnit> materialUnits) : IProcurementRequestService
+    IRepository<CSVC.Core.Materials.MaterialItem> materialCatalog, IRepository<CSVC.Core.Materials.MaterialUnit> materialUnits,
+    IRepository<ProcurementStockReservation> stockReservations,
+    CSVC.UseCases.DeviceReceipts.IDeviceReceiptService receiptCreation,
+    CSVC.UseCases.Materials.IMaterialService materialDocuments,
+    CSVC.UseCases.Devices.IDeviceService internalDevices,
+    IRepository<ProcurementDocumentLink> documentLinks,
+    IRepository<CSVC.Core.Materials.MaterialDocument> materialRecords,
+    IRepository<CSVC.Core.Materials.MaterialBalance> materialBalances,
+    IRepository<CSVC.Core.Materials.MaterialLocation> materialLocations,
+    IRepository<CSVC.Core.Materials.MaterialWarehouse> materialWarehouses) : IProcurementRequestService
 {
     public Task<PmmsEventResult> SimulateAsync(PmmsSimulatedEvent input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
@@ -68,8 +77,10 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
                 {
                     outcome = "Cancelled"; reason = normalized.Reason;
                     request.Status = ProcurementRequestStatus.Cancelled; request.ResultReason = normalized.Reason; request.ClosedAt = clock.GetUtcNow();
+                    await workflow.ReleaseStockReservationsAsync(request, token);
                     foreach (var task in request.Tasks)
                     {
+                        await workflow.ReleaseStockReservationsAsync(task, token);
                         task.Status = ProcurementRequestStatus.Cancelled; task.ResultReason = normalized.Reason;
                         task.ClosedAt = clock.GetUtcNow(); task.Version++;
                         await AuditAsync(task, actor, "SOURCE_CANCELLED", "Cancelled", normalized.Reason, token);
@@ -79,7 +90,7 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             else
             {
                 var documents = await workflow.DocumentsAsync(request, token);
-                if (request.Tasks.Count > 0 || documents.Any(d => d.Open || d.Executed))
+                if (request.StockPlanConfirmedAt is not null || request.Tasks.Count > 0 || documents.Any(d => d.Open || d.Executed))
                 {
                     outcome = "NeedsReview"; reason = "Documents are already linked. Source changes must not overwrite their scope.";
                     request.RequiresReview = true; request.PendingSourcePayload = ProcurementJson.Write(normalized.Request);
@@ -170,9 +181,12 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             await workflow.LinesAsync(request, ct),
             documents, AggregateStatus(request) is not (ProcurementRequestStatus.Completed or ProcurementRequestStatus.Cancelled) && !documents.Any(d => d.Executed || d.Open))
         {
-            CanSplit = actor.Role == RoleCodes.EquipmentManager && request.ParentRequestId is null && request.Tasks.Count == 0
+            HasFulfillmentPlan = request.StockPlanConfirmedAt is not null,
+            CanSplit = actor.Role == RoleCodes.EquipmentManager && request.ParentRequestId is null
+                && request.StockPlanConfirmedAt is null
+                && request.Tasks.SelectMany(t => t.Lines).Select(l => l.SourceLineCode).Distinct().Count() < request.Lines.Count
                 && request.Status == ProcurementRequestStatus.Received
-                && !request.RequiresReview && request.MappingIssue is null && !documents.Any(d => d.Executed || d.Open),
+                && !request.RequiresReview && request.MappingIssue is null && (request.Tasks.Count > 0 || !documents.Any(d => d.Executed || d.Open)),
             Tasks = await TaskSummariesAsync(request, actor, ct),
             PurchaseTracking = request.RequestType == ProcurementRequestType.Purchase
                 && await events.ExistsAsync(e => e.RequestId == request.Id && e.Action == "PURCHASE_TRACKING_STARTED", ct),
@@ -293,7 +307,10 @@ public sealed partial class ProcurementRequestService(IProcurementRequestReposit
             {
                 RequireServiceEvidence(request);
                 await materialWorkflow.RequireRequestReadyAsync(request, ct);
-                var allocation = documents.SingleOrDefault(d => (d.Kind == RequestDocumentKind.Allocation || d.Kind == RequestDocumentKind.InternalUse) && d.Status == "Completed");
+                var completedAllocations = documents.Where(d => (d.Kind == RequestDocumentKind.Allocation || d.Kind == RequestDocumentKind.InternalUse) && d.Status == "Completed").ToArray();
+                var allocation = completedAllocations.FirstOrDefault();
+                if (allocation is not null && request.Lines.Where(l => l.Kind == ProcurementLineKind.Equipment).Any(line => completedAllocations.SelectMany(d => d.Bindings).Count(b => b.SourceLineCode == line.SourceLineCode) != line.Quantity))
+                    throw Conflict("SOURCE_REQUEST_INCOMPLETE", "Receive every equipment source line before completing the task.");
                 if (allocation is null && request.Lines.Any(l => l.Kind == ProcurementLineKind.Equipment))
                 {
                     var equipmentId = await equipment.RequireConfiguredAsync(ct);
