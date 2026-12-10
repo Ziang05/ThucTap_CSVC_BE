@@ -15,6 +15,9 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
         Guid? assigneeId, Guid? requestingDepartmentId, CancellationToken ct)
     {
         var term = query.Search?.Trim().ToUpperInvariant() ?? "";
+        var departmentCode = query.DepartmentCode?.Trim().ToUpperInvariant() ?? "";
+        var assigneeTerm = query.Assignee?.Trim().ToUpperInvariant() ?? "";
+        var orderCode = query.OrderCode?.Trim().ToUpperInvariant() ?? "";
         var canManageOrders = !requestingDepartmentId.HasValue;
         var orderItems =
             from item in context.ServiceOrderItems
@@ -38,6 +41,15 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             join profile in context.UserProfiles on account.UserProfileId equals profile.Id
             select new { member.DamageSessionId, member.AccountId, Code = account.AccountCode, Name = profile.FullName };
 
+        var visibleOrders = orderItems;
+        if (!canManageOrders)
+        {
+            visibleOrders = visibleOrders.Where(item => context.Set<RepairRequestAttempt>().Any(attempt =>
+                attempt.DamageSessionId == item.SessionId && attempt.OrderId == item.OrderId
+                && context.Set<DeviceDamageSession>().Any(session => session.Id == item.SessionId
+                    && session.RepairRequestLineId == attempt.LineId)));
+        }
+
         var activeOrders = orderItems.Where(item => item.Status != ServiceWorkflowStatus.Canceled);
         var tasks =
             from session in context.Set<DeviceDamageSession>()
@@ -55,8 +67,14 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             where (assigneeId == null || assignedToViewer || session.RepairRequestLineId == null)
                 && (requestingDepartmentId == null || department.Id == requestingDepartmentId)
                 && (term == "" || device.DeviceCode.Contains(term) || device.Name.ToUpper().Contains(term)
-                    || request.Code.Contains(term) || members.Any(member => member.DamageSessionId == session.Id
+                    || request.Code.Contains(term) || request.Title.ToUpper().Contains(term)
+                    || visibleOrders.Any(item => item.SessionId == session.Id && item.OrderCode.Contains(term))
+                    || members.Any(member => member.DamageSessionId == session.Id
                         && (member.Name.ToUpper().Contains(term) || member.Code.Contains(term))))
+                && (departmentCode == "" || department.Code == departmentCode)
+                && (assigneeTerm == "" || members.Any(member => member.DamageSessionId == session.Id
+                    && (member.Name.ToUpper().Contains(assigneeTerm) || member.Code.Contains(assigneeTerm))))
+                && (query.Assigned == null || (session.RepairAssigneeAccountId != null) == query.Assigned)
             let latestResult = activeOrders.Where(item => item.SessionId == session.Id).OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.OrderCode)
                 .Select(item => item.Result).FirstOrDefault()
             let awaitingReturn = activeOrders.Any(item => item.SessionId == session.Id && item.AwaitingReturn)
@@ -111,20 +129,38 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             tasks = tasks.Where(x => !x.RequestClosed && x.Status != RepairTaskStatus.Completed && x.Status != RepairTaskStatus.Stopped);
         if (query.Status is { } status) tasks = tasks.Where(x => x.Status == status);
 
+        if (query.TaskFrom is { } from)
+        {
+            var start = from.ToUniversalTime();
+            tasks = tasks.Where(x => x.SortAt >= start);
+        }
+        if (query.TaskTo is { } to)
+        {
+            var end = to.ToUniversalTime();
+            tasks = tasks.Where(x => x.SortAt <= end);
+        }
+        if (query.HasOrder is { } hasOrder)
+            tasks = tasks.Where(x => visibleOrders.Any(item => item.SessionId == x.Id) == hasOrder);
+        var method = query.Method;
+        var result = query.Result;
+        if (orderCode.Length > 0 || method.HasValue || result.HasValue)
+            tasks = tasks.Where(x => visibleOrders.Any(item => item.SessionId == x.Id
+                && (orderCode == "" || item.OrderCode.Contains(orderCode))
+                && (method == null || item.Method == method)
+                && (result == null || item.Result == result)));
+
         var count = await tasks.CountAsync(ct);
-        var sorted = query.Descending ? tasks.OrderByDescending(x => x.SortAt) : tasks.OrderBy(x => x.SortAt);
+        var sorted = query.SortBy switch
+        {
+            RepairTaskSort.Device => query.Descending ? tasks.OrderByDescending(x => x.DeviceName) : tasks.OrderBy(x => x.DeviceName),
+            RepairTaskSort.Department => query.Descending ? tasks.OrderByDescending(x => x.DepartmentCode) : tasks.OrderBy(x => x.DepartmentCode),
+            RepairTaskSort.Status => query.Descending ? tasks.OrderByDescending(x => x.Status) : tasks.OrderBy(x => x.Status),
+            _ => query.Descending ? tasks.OrderByDescending(x => x.SortAt) : tasks.OrderBy(x => x.SortAt)
+        };
         var page = await sorted.ThenBy(x => x.Id).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToListAsync(ct);
         var ids = page.Select(x => x.Id).ToArray();
-        var visibleOrders = orderItems.Where(item => ids.Contains(item.SessionId));
-        if (!canManageOrders)
-        {
-            visibleOrders = visibleOrders.Where(item => context.Set<RepairRequestAttempt>().Any(attempt =>
-                attempt.DamageSessionId == item.SessionId && attempt.OrderId == item.OrderId
-                && context.Set<DeviceDamageSession>().Any(session => session.Id == item.SessionId
-                    && session.RepairRequestLineId == attempt.LineId)));
-        }
         var attached = ids.Length > 0
-            ? await visibleOrders.OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.OrderCode).ToListAsync(ct)
+            ? await visibleOrders.Where(item => ids.Contains(item.SessionId)).OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.OrderCode).ToListAsync(ct)
             : [];
         var byTask = attached.ToLookup(item => item.SessionId, item =>
             new RepairTaskOrderRow(item.OrderCode, item.ItemNo, item.Status, item.Result, item.Method));

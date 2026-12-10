@@ -506,6 +506,27 @@ public sealed class StandaloneRepairRequestTests
         Assert.True(detailLines[0].GetProperty("hasResult").GetBoolean());
         Assert.False(detailLines[1].GetProperty("hasResult").GetBoolean());
         Assert.Equal("External", detailLines[1].GetProperty("attempts")[0].GetProperty("method").GetString());
+        var tasksRoute = Requests + "/tasks";
+        var combined = tasksRoute + "?search=Repair%20two%20devices&departmentCode=" + detail.GetProperty("departmentCode").GetString()
+            + "&assignee=TK_STAFF&assigned=true&hasOrder=true&orderCode=" + code
+            + "&taskFrom=2026-10-21T00:00:00Z&taskTo=2026-10-22T00:00:00Z&sortBy=Device&descending=false&pageSize=1";
+        var firstPage = await fixture.Manager.GetFromJsonAsync<JsonElement>(combined);
+        var secondPage = await fixture.Manager.GetFromJsonAsync<JsonElement>(combined + "&page=2");
+        Assert.Equal(2, firstPage.GetProperty("totalCount").GetInt32());
+        var firstTask = Assert.Single(firstPage.GetProperty("items").EnumerateArray());
+        var nextTask = Assert.Single(secondPage.GetProperty("items").EnumerateArray());
+        Assert.NotEqual(firstTask.GetProperty("id").GetGuid(), nextTask.GetProperty("id").GetGuid());
+
+        var externalTasks = await fixture.Manager.GetFromJsonAsync<JsonElement>(combined + "&method=External");
+        Assert.Equal("TB-ROLE-003", Assert.Single(externalTasks.GetProperty("items").EnumerateArray()).GetProperty("deviceCode").GetString());
+        externalTasks = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(combined + "&method=External");
+        Assert.Empty(externalTasks.GetProperty("items").EnumerateArray());
+        externalTasks = await fixture.Manager.GetFromJsonAsync<JsonElement>(combined + "&method=External&result=Completed");
+        Assert.Empty(externalTasks.GetProperty("items").EnumerateArray());
+        var completedTasks = await fixture.Manager.GetFromJsonAsync<JsonElement>(combined + "&method=OnSite&result=Completed");
+        Assert.Equal("TB-ROLE-001", Assert.Single(completedTasks.GetProperty("items").EnumerateArray()).GetProperty("deviceCode").GetString());
+        using var invalidRange = await fixture.Manager.GetAsync(tasksRoute + "?taskFrom=2026-10-22T00:00:00Z&taskTo=2026-10-21T00:00:00Z");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRange.StatusCode);
         var search = await fixture.Manager.GetFromJsonAsync<JsonElement>(Requests + "/search");
         Assert.Equal(1, Assert.Single(search.GetProperty("items").EnumerateArray()).GetProperty("resultCount").GetInt32());
     }

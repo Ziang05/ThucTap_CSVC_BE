@@ -55,6 +55,7 @@ public sealed class RepairRequestService(
     public async Task<PagedResult<RepairTaskRow>> TasksAsync(RepairTaskQuery query, CancellationToken ct)
     {
         var actor = await ActorAsync(ct);
+        if (query.TaskFrom > query.TaskTo) throw Invalid("Khoảng ngày task không hợp lệ.");
         return await tasks.ListAsync(query, actor.Id,
             actor.Role == RoleCodes.EquipmentStaff ? actor.Id : null,
             actor.Role == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct);
@@ -429,14 +430,14 @@ public sealed class RepairRequestService(
         public ServiceWorkflowStatus Status => Order.Status == ServiceWorkflowStatus.InProgress && HasFinalResult
             ? ServiceWorkflowStatus.Completed : Order.Status;
         public bool HasFinalResult => Item.ExecutionStatus is ServiceItemStatus.Completed or ServiceItemStatus.Failed or ServiceItemStatus.NotExecuted;
-        public IEnumerable<(string Code, ExportSlipItem Item)> Shipments => Order.ExportSlips.OrderBy(x => x.SequenceNo)
-            .SelectMany(slip => slip.Items.Where(item => item.ServiceOrderItemId == Item.Id).Select(item => (slip.DisplayCode, item)));
+        public IEnumerable<(string Code, ExportSlipItem Item, ServiceWorkflowStatus Status)> Shipments => Order.ExportSlips.OrderBy(x => x.SequenceNo)
+            .SelectMany(slip => slip.Items.Where(item => item.ServiceOrderItemId == Item.Id).Select(item => (slip.DisplayCode, item, slip.Status)));
     }
 
     private static RepairAttemptDetail ToDetail(RepairDocument document)
         => new(document.Order.DisplayCode, document.Item.ExecutionMethod, document.Status, document.Item.ExecutionStatus,
             document.Item.ResultDescription, document.Shipments.Select(x =>
-                new RepairShipmentDetail(x.Code, x.Item.Result, x.Item.ReturnItem?.ReturnSlip.DisplayCode)).ToArray());
+                new RepairShipmentDetail(x.Code, x.Item.Result, x.Item.ReturnItem?.ReturnSlip.DisplayCode) { Status = x.Status }).ToArray());
 
     private static RepairDocument? Latest(IReadOnlyList<RepairDocument> documents)
         => documents.FirstOrDefault(x => x.Status != ServiceWorkflowStatus.Canceled);

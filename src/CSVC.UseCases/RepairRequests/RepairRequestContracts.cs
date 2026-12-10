@@ -42,7 +42,10 @@ public sealed record RepairTaskDetail(Guid Id, string AssigneeCode, string Assig
 public sealed record RepairAttemptDetail(string Code, ExecutionMethod Method, ServiceWorkflowStatus Status,
     ServiceItemStatus? Result, string? Description, IReadOnlyList<RepairShipmentDetail> Shipments);
 
-public sealed record RepairShipmentDetail(string ExportCode, ExportResult? Result, string? ReturnCode);
+public sealed record RepairShipmentDetail(string ExportCode, ExportResult? Result, string? ReturnCode)
+{
+    public ServiceWorkflowStatus Status { get; init; }
+}
 
 public sealed record RepairOption(string Code, string Name);
 
@@ -55,10 +58,22 @@ public enum RepairTaskCreationBlock
     DeviceInReceipt, DeviceInLoan, DeviceInTransfer, DeviceInService, DeviceInExport
 }
 
+public enum RepairTaskSort { Date, Device, Department, Status }
+
 public sealed class RepairTaskQuery
 {
     [StringLength(200)] public string? Search { get; init; }
     [EnumDataType(typeof(RepairTaskStatus))] public RepairTaskStatus? Status { get; init; }
+    [StringLength(32)] public string? DepartmentCode { get; init; }
+    [StringLength(200)] public string? Assignee { get; init; }
+    [StringLength(64)] public string? OrderCode { get; init; }
+    [EnumDataType(typeof(ExecutionMethod))] public ExecutionMethod? Method { get; init; }
+    [EnumDataType(typeof(ServiceItemStatus))] public ServiceItemStatus? Result { get; init; }
+    public bool? Assigned { get; init; }
+    public bool? HasOrder { get; init; }
+    public DateTimeOffset? TaskFrom { get; init; }
+    public DateTimeOffset? TaskTo { get; init; }
+    [EnumDataType(typeof(RepairTaskSort))] public RepairTaskSort SortBy { get; init; }
     public bool OpenOnly { get; init; }
     public bool Descending { get; init; } = true;
     [Range(1, 1000000)] public int Page { get; init; } = 1;
