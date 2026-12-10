@@ -39,7 +39,7 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
             from attempt in context.Set<RepairRequestAttempt>()
             join order in context.ServiceOrders on attempt.OrderId equals order.Id
             join item in context.ServiceOrderItems on order.Id equals item.ServiceOrderId
-            where order.Status != ServiceWorkflowStatus.Canceled
+            where order.Status != ServiceWorkflowStatus.Canceled && item.DamageSessionId == attempt.DamageSessionId
             select new { attempt.LineId, attempt.Number, order.Status, item.ExecutionStatus };
 
         var requests =
@@ -59,7 +59,7 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
             let assignedCount = requestLines.Count(line => line.RequestId == request.Id && line.AssigneeCode != null)
             let resultCount = requestLines.Count(line => line.RequestId == request.Id
                 && attempts.Where(attempt => attempt.LineId == line.Id).OrderByDescending(attempt => attempt.Number)
-                    .Select(attempt => attempt.Status == ServiceWorkflowStatus.Completed
+                    .Select(attempt => (attempt.Status == ServiceWorkflowStatus.Completed || attempt.Status == ServiceWorkflowStatus.InProgress)
                         && (attempt.ExecutionStatus == ServiceItemStatus.Completed || attempt.ExecutionStatus == ServiceItemStatus.Failed
                             || attempt.ExecutionStatus == ServiceItemStatus.NotExecuted))
                     .FirstOrDefault())

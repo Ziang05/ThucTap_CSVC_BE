@@ -5076,10 +5076,10 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DamageSessionId");
 
-                    b.HasIndex("OrderId")
+                    b.HasIndex("LineId", "Number")
                         .IsUnique();
 
-                    b.HasIndex("LineId", "Number")
+                    b.HasIndex("OrderId", "DamageSessionId")
                         .IsUnique();
 
                     b.ToTable("repair_request_attempts", (string)null);

@@ -42,20 +42,36 @@ public sealed record RepairShipmentDetail(string ExportCode, ExportResult? Resul
 
 public sealed record RepairOption(string Code, string Name);
 
-public enum RepairTaskStatus { Assigned, InProgress, AwaitingReturn, Completed, Failed, NotExecuted, Stopped }
+public enum RepairTaskStatus { Assigned, InProgress, AwaitingReturn, Completed, Failed, NotExecuted, Stopped, Unassigned, Draft, PendingApproval }
+
+public enum RepairTaskCreationBlock
+{
+    RequestClosed, Stopped, Completed, AwaitingReturn, OrderInProgress, PendingApproval, DraftExists,
+    NoPermission, AssigneeRequired, DeviceNotReceived, DeviceMissing, DeviceLocked, DeviceNotDamaged,
+    DeviceInReceipt, DeviceInLoan, DeviceInTransfer, DeviceInService, DeviceInExport
+}
 
 public sealed class RepairTaskQuery
 {
     [StringLength(200)] public string? Search { get; init; }
     [EnumDataType(typeof(RepairTaskStatus))] public RepairTaskStatus? Status { get; init; }
+    public bool OpenOnly { get; init; }
     public bool Descending { get; init; } = true;
     [Range(1, 1000000)] public int Page { get; init; } = 1;
     [Range(1, 100)] public int PageSize { get; init; } = 20;
 }
 
-public sealed record RepairTaskRow(Guid Id, Guid LineId, string RequestCode, string RequestTitle,
-    string DeviceCode, string DeviceName, string DepartmentCode, string AssigneeCode, string AssigneeName,
-    DateTimeOffset AssignedAt, RepairTaskStatus Status);
+public sealed record RepairTaskRow(Guid Id, Guid? LineId, string? RequestCode, string? RequestTitle,
+    string DeviceCode, string DeviceName, string DepartmentCode, string? AssigneeCode, string? AssigneeName,
+    DateTimeOffset OpenedAt, DateTimeOffset? AssignedAt, RepairTaskStatus Status, bool CanCreateRepair,
+    IReadOnlyList<RepairTaskOrderRow> Orders)
+{
+    public string? WorkDescription { get; init; }
+    public RepairTaskCreationBlock? CreationBlock { get; init; }
+}
+
+public sealed record RepairTaskOrderRow(string Code, int ItemNo, ServiceWorkflowStatus Status,
+    ServiceItemStatus? Result, ExecutionMethod Method);
 
 public enum RepairRequestListStatus { AwaitingAssignment, Assigned, InProgress, ReadyToClose, Closed, ClosedEarly }
 public enum RepairRequestAssignmentFilter { Unassigned, Partial, FullyAssigned }

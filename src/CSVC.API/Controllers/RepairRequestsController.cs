@@ -1,5 +1,6 @@
 using CSVC.UseCases.RepairRequests;
 using CSVC.UseCases.Common;
+using CSVC.UseCases.ServiceOrders.DTOs;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CSVC.API.Controllers;
@@ -45,6 +46,10 @@ public sealed class RepairRequestsController(RepairRequestService service) : Aut
     [HttpPost("{code}/tasks/{taskId:guid}/attempts")]
     public async Task<IActionResult> Start(string code, Guid taskId, StartRepairAttempt request, CancellationToken ct)
         => Ok(new { orderCode = await service.StartAsync(code, taskId, request, ct) });
+
+    [HttpPost("tasks/orders")]
+    public async Task<IActionResult> StartSelectedTasks(CreateServiceOrderRequest request, CancellationToken ct)
+        => Ok(new { orderCode = await service.StartSelectedTasksAsync(request, ct) });
 
     [HttpPost("{code}/close")]
     public async Task<IActionResult> Close(string code, CloseRepairRequest request, CancellationToken ct)

@@ -55,7 +55,7 @@ public sealed class RepairRequestService(
     public async Task<PagedResult<RepairTaskRow>> TasksAsync(RepairTaskQuery query, CancellationToken ct)
     {
         var actor = await ActorAsync(ct);
-        return await tasks.ListAsync(query,
+        return await tasks.ListAsync(query, actor.Id,
             actor.Role == RoleCodes.EquipmentStaff ? actor.Id : null,
             actor.Role == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct);
     }
@@ -244,7 +244,7 @@ public sealed class RepairRequestService(
             if (prior is not null)
             {
                 var order = await GetOrderAsync(prior.OrderId, token);
-                if (prior.LineId != line.Id || prior.DamageSessionId != session.Id || order.Items.Single().ExecutionMethod != input.Method)
+                if (prior.LineId != line.Id || prior.DamageSessionId != session.Id || order.Items.Single(x => x.DamageSessionId == taskId).ExecutionMethod != input.Method)
                     throw Conflict("The attempt identifier was already used.");
                 return order.DisplayCode;
             }
@@ -274,6 +274,66 @@ public sealed class RepairRequestService(
             }, token);
             request.Version++;
             return orderDto.DisplayCode;
+        }, ct);
+
+    public Task<string> StartSelectedTasksAsync(CreateServiceOrderRequest input, CancellationToken ct)
+        => transaction.ExecuteAsync(async token =>
+        {
+            var actor = await ActorAsync(token, RoleCodes.EquipmentStaff);
+            if (input.OrderType != ServiceOrderType.Repair || input.RequestId == Guid.Empty || input.Items.Count is < 1 or > 100
+                || input.Items.Any(item => item?.DamageSessionId is not Guid id || id == Guid.Empty))
+                throw Invalid("Chọn các task sửa chữa đã được giao.");
+            var sessionIds = input.Items.Select(item => item.DamageSessionId!.Value).ToArray();
+            if (sessionIds.Distinct().Count() != sessionIds.Length)
+                throw Invalid("Mỗi task chỉ được chọn một lần.");
+
+            var selected = (await sessions.FindAsync(x => sessionIds.Contains(x.Id), token)).ToArray();
+            if (selected.Length != sessionIds.Length) throw Missing();
+            if (selected.Any(x => x.RepairAssigneeAccountId != actor.Id || x.RepairRequestLineId is null
+                || x.RepairAssignedByAccountId is null)) throw Forbidden();
+
+            var approvers = selected.Select(x => x.RepairAssignedByAccountId!.Value).Distinct().ToArray();
+            if (approvers.Length != 1)
+                throw Conflict("Chọn các task do cùng một trưởng phòng phân công.");
+
+            var existing = await orders.GetByCreateRequestAsync(input.RequestId, token);
+            if (existing is not null)
+            {
+                var registered = await attempts.FindAsync(x => x.OrderId == existing.Id, token);
+                if (!registered.Select(x => x.DamageSessionId).ToHashSet().SetEquals(sessionIds))
+                    throw Conflict("Mã lưu phiếu đã được dùng cho các task khác.");
+                return (await serviceOrders.StartAssignedRepairAsync(input, approvers[0], token)).DisplayCode;
+            }
+
+            var lineIds = selected.Select(x => x.RepairRequestLineId!.Value).ToArray();
+            var selectedLines = (await lines.FindAsync(x => lineIds.Contains(x.Id), token)).ToArray();
+            var requestIds = selectedLines.Select(x => x.RequestId).Distinct().ToArray();
+            var relatedRequests = new List<RepairRequest>();
+            foreach (var requestId in requestIds)
+            {
+                var request = await requests.GetByIdAsync(requestId, token) ?? throw Missing();
+                RequireOpen(request);
+                relatedRequests.Add(request);
+            }
+            var history = await HistoryAsync(selectedLines, token);
+            if (selected.Any(x => x.ClosedAt.HasValue) || selectedLines.Any(x => x.Stopped || !CanStart(history[x.Id])))
+                throw Conflict("Một task đã đóng, dừng hoặc có phiếu đang xử lý. Tải lại danh sách và chọn lại.");
+
+            var order = await serviceOrders.StartAssignedRepairAsync(input, approvers[0], token);
+            await uow.CommitAsync(token);
+            var created = await orders.GetByCreateRequestAsync(input.RequestId, token)
+                ?? throw new InvalidOperationException("The repair order was not persisted.");
+            foreach (var session in selected)
+            {
+                var lineId = session.RepairRequestLineId!.Value;
+                await attempts.AddAsync(new RepairRequestAttempt
+                {
+                    Id = Guid.NewGuid(), LineId = lineId, DamageSessionId = session.Id,
+                    OrderId = created.Id, Number = history[lineId].Count + 1,
+                }, token);
+            }
+            foreach (var request in relatedRequests) request.Version++;
+            return order.DisplayCode;
         }, ct);
 
     public Task CloseAsync(string code, CloseRepairRequest input, CancellationToken ct)
@@ -310,52 +370,60 @@ public sealed class RepairRequestService(
         return !await requests.ExistsAsync(x => x.Id == otherLine.RequestId && x.ClosedAt != null, ct);
     }
 
-    private async Task<bool> CanCloseAsync(Dictionary<Guid, List<ServiceOrder>> history, CancellationToken ct)
+    private async Task<bool> CanCloseAsync(Dictionary<Guid, List<RepairDocument>> history, CancellationToken ct)
     {
         var documents = history.Values.SelectMany(x => x).ToArray();
         if (documents.Any(x => x.Status is not (ServiceWorkflowStatus.Completed or ServiceWorkflowStatus.Canceled)
-            || x.ExportSlips.SelectMany(s => s.Items).Any(i => i.Result == ExportResult.Success && i.ReturnItem is null)))
+            || x.Shipments.Any(s => s.Item.Result == ExportResult.Success && s.Item.ReturnItem is null)))
             return false;
-        var ids = documents.Select(x => x.Id).ToArray();
-        var exportItems = documents.SelectMany(x => x.ExportSlips).SelectMany(x => x.Items).Select(x => x.Id).ToArray();
-        return !await holds.ExistsAsync(x => ids.Contains(x.ServiceOrderId), ct)
+        var items = documents.Select(x => x.Item.Id).ToArray();
+        var exportItems = documents.SelectMany(x => x.Shipments).Select(x => x.Item.Id).ToArray();
+        return !await holds.ExistsAsync(x => items.Contains(x.ServiceOrderItemId), ct)
             && !await exportGuards.ExistsAsync(x => exportItems.Contains(x.ExportSlipItemId), ct);
     }
 
-    private async Task<Dictionary<Guid, List<ServiceOrder>>> HistoryAsync(RepairRequestLine[] requestLines, CancellationToken ct)
+    private async Task<Dictionary<Guid, List<RepairDocument>>> HistoryAsync(RepairRequestLine[] requestLines, CancellationToken ct)
     {
-        var history = requestLines.ToDictionary(x => x.Id, _ => new List<ServiceOrder>());
+        var history = requestLines.ToDictionary(x => x.Id, _ => new List<RepairDocument>());
         var ids = history.Keys.ToArray();
         var records = await attempts.FindAsync(x => ids.Contains(x.LineId), ct);
         if (records.Count == 0) return history;
-        var orderIds = records.Select(x => x.OrderId).ToArray();
+        var orderIds = records.Select(x => x.OrderId).Distinct().ToArray();
         var documents = (await orders.GetAggregatesByIdsAsync(orderIds, ct)).ToDictionary(x => x.Id);
         foreach (var record in records.OrderByDescending(x => x.Number))
-            history[record.LineId].Add(documents[record.OrderId]);
+        {
+            var order = documents[record.OrderId];
+            history[record.LineId].Add(new(order, order.Items.Single(x => x.DamageSessionId == record.DamageSessionId)));
+        }
         return history;
     }
 
     private async Task<ServiceOrder> GetOrderAsync(Guid id, CancellationToken ct)
         => (await orders.GetAggregatesByIdsAsync([id], ct)).Single();
 
-    private static RepairAttemptDetail ToDetail(ServiceOrder order)
+    private sealed record RepairDocument(ServiceOrder Order, ServiceOrderItem Item)
     {
-        var item = order.Items.Single();
-        return new(order.DisplayCode, item.ExecutionMethod, order.Status, item.ExecutionStatus, item.ResultDescription,
-            order.ExportSlips.OrderBy(x => x.SequenceNo).SelectMany(slip => slip.Items.Select(line =>
-                new RepairShipmentDetail(slip.DisplayCode, line.Result, line.ReturnItem?.ReturnSlip.DisplayCode))).ToArray());
+        public ServiceWorkflowStatus Status => Order.Status == ServiceWorkflowStatus.InProgress && HasFinalResult
+            ? ServiceWorkflowStatus.Completed : Order.Status;
+        public bool HasFinalResult => Item.ExecutionStatus is ServiceItemStatus.Completed or ServiceItemStatus.Failed or ServiceItemStatus.NotExecuted;
+        public IEnumerable<(string Code, ExportSlipItem Item)> Shipments => Order.ExportSlips.OrderBy(x => x.SequenceNo)
+            .SelectMany(slip => slip.Items.Where(item => item.ServiceOrderItemId == Item.Id).Select(item => (slip.DisplayCode, item)));
     }
 
-    private static ServiceOrder? Latest(IReadOnlyList<ServiceOrder> documents)
+    private static RepairAttemptDetail ToDetail(RepairDocument document)
+        => new(document.Order.DisplayCode, document.Item.ExecutionMethod, document.Status, document.Item.ExecutionStatus,
+            document.Item.ResultDescription, document.Shipments.Select(x =>
+                new RepairShipmentDetail(x.Code, x.Item.Result, x.Item.ReturnItem?.ReturnSlip.DisplayCode)).ToArray());
+
+    private static RepairDocument? Latest(IReadOnlyList<RepairDocument> documents)
         => documents.FirstOrDefault(x => x.Status != ServiceWorkflowStatus.Canceled);
 
-    private static bool HasResult(IReadOnlyList<ServiceOrder> documents)
-        => Latest(documents) is { Status: ServiceWorkflowStatus.Completed } order
-            && order.Items.Single().ExecutionStatus is ServiceItemStatus.Completed or ServiceItemStatus.Failed or ServiceItemStatus.NotExecuted;
+    private static bool HasResult(IReadOnlyList<RepairDocument> documents)
+        => Latest(documents) is { Status: ServiceWorkflowStatus.Completed, HasFinalResult: true };
 
-    private static bool CanStart(IReadOnlyList<ServiceOrder> documents)
-        => Latest(documents) is not { } order || order.Status == ServiceWorkflowStatus.Completed
-            && order.Items.Single().ExecutionStatus is ServiceItemStatus.Failed or ServiceItemStatus.NotExecuted;
+    private static bool CanStart(IReadOnlyList<RepairDocument> documents)
+        => Latest(documents) is not { } document || document.Status == ServiceWorkflowStatus.Completed
+            && document.Item.ExecutionStatus is ServiceItemStatus.Failed or ServiceItemStatus.NotExecuted;
 
     private async Task<RepairRequest> LoadAsync(string code, bool tracked, CancellationToken ct)
     {

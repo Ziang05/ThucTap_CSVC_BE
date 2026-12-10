@@ -59,6 +59,12 @@ public sealed class StandaloneRepairRequestTests
             requestId = Guid.NewGuid(), expectedVersion = 1, outcome = "ConfirmedDamaged", reason = "Fault verified"
         });
         var sessionId = verified.GetProperty("damageSessionId").GetGuid();
+        var unassigned = await fixture.Staff.GetFromJsonAsync<JsonElement>(Requests + "/tasks?openOnly=true&status=Unassigned");
+        var unassignedRow = Assert.Single(unassigned.GetProperty("items").EnumerateArray());
+        Assert.Equal(sessionId, unassignedRow.GetProperty("id").GetGuid());
+        Assert.Equal(JsonValueKind.Null, unassignedRow.GetProperty("assigneeCode").ValueKind);
+        Assert.True(unassignedRow.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Empty(unassignedRow.GetProperty("orders").EnumerateArray());
         detail = await fixture.Manager.GetFromJsonAsync<JsonElement>(route);
         Assert.Equal(JsonValueKind.Null, detail.GetProperty("lines")[0].GetProperty("task").ValueKind);
         var startRoute = route + "/tasks/" + sessionId + "/attempts";
@@ -105,7 +111,20 @@ public sealed class StandaloneRepairRequestTests
         var slipCode = slip.GetProperty("displayCode").GetString();
         Assert.Equal("Success", slip.GetProperty("items")[0].GetProperty("result").GetString());
         var awaitingReturn = await fixture.Staff.GetFromJsonAsync<JsonElement>(Requests + "/tasks?status=AwaitingReturn");
-        Assert.Equal(sessionId, Assert.Single(awaitingReturn.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+        var awaitingRow = Assert.Single(awaitingReturn.GetProperty("items").EnumerateArray());
+        Assert.Equal(sessionId, awaitingRow.GetProperty("id").GetGuid());
+        Assert.False(awaitingRow.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Equal("AwaitingReturn", awaitingRow.GetProperty("creationBlock").GetString());
+        var attachedOrders = awaitingRow.GetProperty("orders").EnumerateArray().ToArray();
+        Assert.Contains(attachedOrders, x => x.GetProperty("code").GetString() == internalCode
+            && x.GetProperty("result").GetString() == "Failed");
+        Assert.Contains(attachedOrders, x => x.GetProperty("code").GetString() == externalCode
+            && x.GetProperty("method").GetString() == "External" && x.GetProperty("itemNo").GetInt32() == 1);
+        var departmentTasks = await fixture.Department.GetFromJsonAsync<JsonElement>(Requests + "/tasks?openOnly=true");
+        var departmentRow = Assert.Single(departmentTasks.GetProperty("items").EnumerateArray());
+        Assert.False(departmentRow.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Equal("NoPermission", departmentRow.GetProperty("creationBlock").GetString());
+        Assert.Equal(2, departmentRow.GetProperty("orders").GetArrayLength());
         var externalOrder = await fixture.Staff.GetFromJsonAsync<JsonElement>(externalRoute);
         await Post(fixture.Staff, externalRoute + "/results", Result(externalOrder, "Completed"), HttpStatusCode.Conflict);
         await Post(fixture.Staff, "/api/v1/export-return-slips", new
@@ -175,6 +194,31 @@ public sealed class StandaloneRepairRequestTests
         Assert.Equal(deviceCode, taskRow.GetProperty("deviceCode").GetString());
         Assert.Equal("TK_STAFF", taskRow.GetProperty("assigneeCode").GetString());
         Assert.Equal("Assigned", taskRow.GetProperty("status").GetString());
+        Assert.False(taskRow.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Equal("AssigneeRequired", taskRow.GetProperty("creationBlock").GetString());
+        var openTasks = await fixture.Staff.GetFromJsonAsync<JsonElement>(tasks + "?openOnly=true");
+        var selectableTask = Assert.Single(openTasks.GetProperty("items").EnumerateArray());
+        Assert.True(selectableTask.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, selectableTask.GetProperty("creationBlock").ValueKind);
+        await fixture.InDb(async db =>
+        {
+            var device = await db.Devices.SingleAsync(x => x.DeviceCode == deviceCode);
+            db.DeviceOperationHolds.Add(new DeviceOperationHold
+            {
+                DeviceCode = deviceCode, DeviceId = device.Id, OperationId = Guid.NewGuid(),
+                OperationKind = DeviceOperationKind.Loan, HeldAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        });
+        var heldTasks = await fixture.Staff.GetFromJsonAsync<JsonElement>(tasks + "?openOnly=true");
+        var heldTask = Assert.Single(heldTasks.GetProperty("items").EnumerateArray());
+        Assert.False(heldTask.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Equal("DeviceInLoan", heldTask.GetProperty("creationBlock").GetString());
+        await fixture.InDb(async db =>
+        {
+            db.DeviceOperationHolds.Remove(await db.DeviceOperationHolds.SingleAsync(x => x.DeviceCode == deviceCode));
+            await db.SaveChangesAsync();
+        });
         Assert.Equal(1, (await fixture.Staff.GetFromJsonAsync<JsonElement>(tasks)).GetProperty("totalCount").GetInt32());
         Assert.Equal(1, (await fixture.Department.GetFromJsonAsync<JsonElement>(tasks)).GetProperty("totalCount").GetInt32());
         Assert.Equal(0, (await fixture.Receiver.GetFromJsonAsync<JsonElement>(tasks)).GetProperty("totalCount").GetInt32());
@@ -202,6 +246,7 @@ public sealed class StandaloneRepairRequestTests
         Assert.Equal("No fault found.", completedLine.GetProperty("attempts")[0].GetProperty("description").GetString());
         Assert.Equal(0, (await fixture.Manager.GetFromJsonAsync<JsonElement>(tasks + "?status=Assigned")).GetProperty("totalCount").GetInt32());
         Assert.Equal(1, (await fixture.Manager.GetFromJsonAsync<JsonElement>(tasks + "?status=Completed")).GetProperty("totalCount").GetInt32());
+        Assert.Equal(0, (await fixture.Manager.GetFromJsonAsync<JsonElement>(tasks + "?openOnly=true")).GetProperty("totalCount").GetInt32());
         var ready = await fixture.Manager.GetFromJsonAsync<JsonElement>(Requests + "/search?status=ReadyToClose&sortBy=Results");
         Assert.Equal(1, Assert.Single(ready.GetProperty("items").EnumerateArray()).GetProperty("resultCount").GetInt32());
         await Post(fixture.Manager, route + "/close",
@@ -276,6 +321,66 @@ public sealed class StandaloneRepairRequestTests
         await Post(fixture.Manager, route + "/close", new { version, stopLineIds = new[] { line }, reason = "Withdrawn" }, HttpStatusCode.NoContent);
         var closed = await fixture.Department.GetFromJsonAsync<JsonElement>(route);
         Assert.True(closed.GetProperty("lines")[0].GetProperty("stopped").GetBoolean());
+    }
+
+    [PostgreSqlFact]
+    public async Task Selected_tasks_share_one_order_with_independent_device_details_and_results()
+    {
+        await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        await fixture.InDb(async db =>
+        {
+            var first = await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001");
+            var second = await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-003");
+            first.DepartmentId = second.DepartmentId;
+            await db.SaveChangesAsync();
+        });
+        var created = await Post(fixture.Department, Requests, new
+        {
+            requestId = Guid.NewGuid(), title = "Repair two devices",
+            lines = new[] { "TB-ROLE-001", "TB-ROLE-003" }.Select(deviceCode => new { deviceCode, description = "Initial report" })
+        }, HttpStatusCode.Created);
+        var route = Requests + "/" + created.GetProperty("code").GetString();
+        var detail = await fixture.Manager.GetFromJsonAsync<JsonElement>(route);
+        await Post(fixture.Manager, route + "/assignments", new
+        {
+            version = detail.GetProperty("version").GetInt32(), assigneeCode = "TK_STAFF",
+            lineIds = detail.GetProperty("lines").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).ToArray()
+        }, HttpStatusCode.NoContent);
+        detail = await fixture.Staff.GetFromJsonAsync<JsonElement>(route);
+        var items = detail.GetProperty("lines").EnumerateArray().Select((line, index) => new
+        {
+            deviceCode = line.GetProperty("deviceCode").GetString(),
+            damageSessionId = line.GetProperty("task").GetProperty("id").GetGuid(),
+            executionMethod = index == 0 ? "OnSite" : "External",
+            workDescription = "Edited work " + index,
+            notes = "Device note " + index
+        }).ToArray();
+        var input = new { requestId = Guid.NewGuid(), orderType = "Repair", notes = "Shared order note", items };
+        var endpoint = Requests + "/tasks/orders";
+        await Post(fixture.Manager, endpoint, input, HttpStatusCode.Forbidden);
+        var code = (await Post(fixture.Staff, endpoint, input)).GetProperty("orderCode").GetString();
+        Assert.Equal(code, (await Post(fixture.Staff, endpoint, input)).GetProperty("orderCode").GetString());
+        await Post(fixture.Staff, endpoint, input with { notes = "Different payload" }, HttpStatusCode.Conflict);
+
+        var orderRoute = Orders + "/" + code;
+        var order = await fixture.Staff.GetFromJsonAsync<JsonElement>(orderRoute);
+        Assert.Equal("Shared order note", order.GetProperty("notes").GetString());
+        Assert.Equal(2, order.GetProperty("items").GetArrayLength());
+        Assert.Equal("Edited work 0", order.GetProperty("items")[0].GetProperty("workDescription").GetString());
+        Assert.Equal("External", order.GetProperty("items")[1].GetProperty("executionMethod").GetString());
+        Assert.Equal("Device note 1", order.GetProperty("items")[1].GetProperty("notes").GetString());
+
+        var tasks = await fixture.Staff.GetFromJsonAsync<JsonElement>(Requests + "/tasks");
+        Assert.All(tasks.GetProperty("items").EnumerateArray(), task =>
+            Assert.Equal(code, Assert.Single(task.GetProperty("orders").EnumerateArray()).GetProperty("code").GetString()));
+        await Post(fixture.Staff, orderRoute + "/results", Result(order, "Completed"), HttpStatusCode.NoContent);
+        detail = await fixture.Department.GetFromJsonAsync<JsonElement>(route);
+        var detailLines = detail.GetProperty("lines");
+        Assert.True(detailLines[0].GetProperty("hasResult").GetBoolean());
+        Assert.False(detailLines[1].GetProperty("hasResult").GetBoolean());
+        Assert.Equal("External", detailLines[1].GetProperty("attempts")[0].GetProperty("method").GetString());
+        var search = await fixture.Manager.GetFromJsonAsync<JsonElement>(Requests + "/search");
+        Assert.Equal(1, Assert.Single(search.GetProperty("items").EnumerateArray()).GetProperty("resultCount").GetInt32());
     }
 
     private static object Result(JsonElement order, string result) => new

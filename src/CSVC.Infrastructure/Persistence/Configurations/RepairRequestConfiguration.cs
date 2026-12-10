@@ -42,7 +42,7 @@ public sealed class RepairRequestConfiguration : IEntityTypeConfiguration<Repair
         b.ToTable("repair_request_attempts");
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).ValueGeneratedNever();
-        b.HasIndex(x => x.OrderId).IsUnique();
+        b.HasIndex(x => new { x.OrderId, x.DamageSessionId }).IsUnique();
         b.HasIndex(x => new { x.LineId, x.Number }).IsUnique();
         b.HasOne<RepairRequestLine>().WithMany().HasForeignKey(x => x.LineId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne<DeviceDamageSession>().WithMany().HasForeignKey(x => x.DamageSessionId).OnDelete(DeleteBehavior.Restrict);

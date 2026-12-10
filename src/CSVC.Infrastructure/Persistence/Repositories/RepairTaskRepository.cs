@@ -1,4 +1,6 @@
+using CSVC.Core.Common;
 using CSVC.Core.DamageReports;
+using CSVC.Core.Devices;
 using CSVC.Core.RepairRequests;
 using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.Common;
@@ -9,57 +11,115 @@ namespace CSVC.Infrastructure.Persistence.Repositories;
 
 public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRepository
 {
-    public async Task<PagedResult<RepairTaskRow>> ListAsync(RepairTaskQuery query, Guid? assigneeId, Guid? requestingDepartmentId, CancellationToken ct)
+    public async Task<PagedResult<RepairTaskRow>> ListAsync(RepairTaskQuery query, Guid viewerId,
+        Guid? assigneeId, Guid? requestingDepartmentId, CancellationToken ct)
     {
-        var term = query.Search?.Trim().ToUpperInvariant();
-        var assignedTasks =
-            from session in context.Set<DeviceDamageSession>()
-            join line in context.Set<RepairRequestLine>() on session.RepairRequestLineId equals (Guid?)line.Id
-            join request in context.Set<RepairRequest>() on line.RequestId equals request.Id
-            join department in context.Departments on request.DepartmentId equals department.Id
-            join device in context.Devices on session.DeviceId equals device.Id
-            join assignee in context.Accounts on session.RepairAssigneeAccountId equals (Guid?)assignee.Id
-            join profile in context.UserProfiles on assignee.UserProfileId equals profile.Id
-            where (assigneeId == null || assignee.Id == assigneeId)
-                && (requestingDepartmentId == null || request.DepartmentId == requestingDepartmentId)
-                && (term == null || term == "" || device.DeviceCode.Contains(term) || device.Name.ToUpper().Contains(term)
-                    || request.Code.Contains(term) || profile.FullName.ToUpper().Contains(term) || assignee.AccountCode.Contains(term))
-            let result =
-                (from attempt in context.Set<RepairRequestAttempt>()
-                 join order in context.ServiceOrders on attempt.OrderId equals order.Id
-                 join item in context.ServiceOrderItems on order.Id equals item.ServiceOrderId
-                 where attempt.DamageSessionId == session.Id && attempt.LineId == line.Id
-                     && order.Status != ServiceWorkflowStatus.Canceled
-                 orderby attempt.Number descending
-                 select item.ExecutionStatus).FirstOrDefault()
-            let awaitingReturn =
-                (from attempt in context.Set<RepairRequestAttempt>()
-                 join item in context.ServiceOrderItems on attempt.OrderId equals item.ServiceOrderId
-                 join export in context.Set<ExportSlipItem>() on item.Id equals export.ServiceOrderItemId
-                 join guard in context.Set<ExportDeviceGuard>() on export.Id equals guard.ExportSlipItemId
-                 where attempt.DamageSessionId == session.Id && attempt.LineId == line.Id
-                     && guard.GuardState == ExportGuardState.AwaitingReturn
-                 select guard.DeviceId).Any()
+        var term = query.Search?.Trim().ToUpperInvariant() ?? "";
+        var canManageOrders = !requestingDepartmentId.HasValue;
+        var orderItems =
+            from item in context.ServiceOrderItems
+            join order in context.ServiceOrders on item.ServiceOrderId equals order.Id
+            where item.DamageSessionId != null && order.OrderType == ServiceOrderType.Repair
+                && (!order.IsPrivate || order.CreatedByAccountId == viewerId)
             select new
             {
-                session.Id, LineId = line.Id, RequestCode = request.Code, RequestTitle = request.Title,
-                device.DeviceCode, DeviceName = device.Name, DepartmentCode = department.Code,
-                AssigneeCode = assignee.AccountCode, AssigneeName = profile.FullName, AssignedAt = session.RepairAssignedAt!.Value,
-                Status = line.Stopped ? RepairTaskStatus.Stopped
-                    : session.ClosedAt != null || result == ServiceItemStatus.Completed ? RepairTaskStatus.Completed
-                    : awaitingReturn ? RepairTaskStatus.AwaitingReturn
-                    : result == ServiceItemStatus.Failed ? RepairTaskStatus.Failed
-                    : result == ServiceItemStatus.NotExecuted ? RepairTaskStatus.NotExecuted
-                    : result == ServiceItemStatus.InProgress ? RepairTaskStatus.InProgress : RepairTaskStatus.Assigned
+                SessionId = item.DamageSessionId!.Value, OrderId = order.Id, OrderCode = order.DisplayCode,
+                item.ItemNo, order.Status, Result = item.ExecutionStatus, Method = item.ExecutionMethod, order.CreatedAt,
+                AwaitingReturn = context.Set<ExportSlipItem>().Any(export => export.ServiceOrderItemId == item.Id
+                    && export.Result == ExportResult.Success && export.ReturnItem == null)
             };
 
-        if (query.Status is { } status) assignedTasks = assignedTasks.Where(x => x.Status == status);
-        var count = await assignedTasks.CountAsync(ct);
-        var sorted = query.Descending ? assignedTasks.OrderByDescending(x => x.AssignedAt) : assignedTasks.OrderBy(x => x.AssignedAt);
-        var items = await sorted.ThenBy(x => x.Id).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
-            .Select(x => new RepairTaskRow(x.Id, x.LineId, x.RequestCode, x.RequestTitle,
-                x.DeviceCode, x.DeviceName, x.DepartmentCode, x.AssigneeCode, x.AssigneeName, x.AssignedAt, x.Status))
-            .ToListAsync(ct);
+        var activeOrders = orderItems.Where(item => item.Status != ServiceWorkflowStatus.Canceled);
+        var tasks =
+            from session in context.Set<DeviceDamageSession>()
+            join device in context.Devices on session.DeviceId equals device.Id
+            join line in context.Set<RepairRequestLine>() on session.RepairRequestLineId equals (Guid?)line.Id into lines
+            from line in lines.DefaultIfEmpty()
+            join request in context.Set<RepairRequest>() on (Guid?)line.RequestId equals (Guid?)request.Id into requests
+            from request in requests.DefaultIfEmpty()
+            join department in context.Departments on ((Guid?)request.DepartmentId ?? device.DepartmentId) equals department.Id
+            join assignee in context.Accounts on session.RepairAssigneeAccountId equals (Guid?)assignee.Id into assignees
+            from assignee in assignees.DefaultIfEmpty()
+            join profile in context.UserProfiles on (Guid?)assignee.UserProfileId equals (Guid?)profile.Id into profiles
+            from profile in profiles.DefaultIfEmpty()
+            where (assigneeId == null || session.RepairAssigneeAccountId == assigneeId || session.RepairRequestLineId == null)
+                && (requestingDepartmentId == null || department.Id == requestingDepartmentId)
+                && (term == "" || device.DeviceCode.Contains(term) || device.Name.ToUpper().Contains(term)
+                    || request.Code.Contains(term) || profile.FullName.ToUpper().Contains(term) || assignee.AccountCode.Contains(term))
+            let latestResult = activeOrders.Where(item => item.SessionId == session.Id).OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.OrderCode)
+                .Select(item => item.Result).FirstOrDefault()
+            let awaitingReturn = activeOrders.Any(item => item.SessionId == session.Id && item.AwaitingReturn)
+            let requestClosed = request.ClosedAt != null
+            let stopped = line != null && line.Stopped
+            let completed = session.ClosedAt != null || latestResult == ServiceItemStatus.Completed
+            let inProgress = activeOrders.Any(item => item.SessionId == session.Id && item.Result == ServiceItemStatus.InProgress)
+            let pendingApproval = activeOrders.Any(item => item.SessionId == session.Id && item.Status == ServiceWorkflowStatus.PendingApproval)
+            let hasDraft = activeOrders.Any(item => item.SessionId == session.Id && item.Status == ServiceWorkflowStatus.Created)
+            let heldFor = context.DeviceOperationHolds.Where(hold => hold.DeviceId == device.Id)
+                .Select(hold => (DeviceOperationKind?)hold.OperationKind).FirstOrDefault()
+            select new
+            {
+                session.Id, LineId = session.RepairRequestLineId, RequestCode = request.Code, RequestTitle = request.Title, WorkDescription = line.Description,
+                device.DeviceCode, DeviceName = device.Name, DepartmentCode = department.Code,
+                AssigneeCode = assignee.AccountCode, AssigneeName = profile.FullName, session.OpenedAt,
+                AssignedAt = session.RepairAssignedAt, SortAt = session.RepairAssignedAt ?? session.OpenedAt, RequestClosed = requestClosed,
+                Status = stopped ? RepairTaskStatus.Stopped
+                    : completed ? RepairTaskStatus.Completed
+                    : awaitingReturn ? RepairTaskStatus.AwaitingReturn
+                    : inProgress ? RepairTaskStatus.InProgress
+                    : pendingApproval ? RepairTaskStatus.PendingApproval
+                    : hasDraft ? RepairTaskStatus.Draft
+                    : latestResult == ServiceItemStatus.Failed ? RepairTaskStatus.Failed
+                    : latestResult == ServiceItemStatus.NotExecuted ? RepairTaskStatus.NotExecuted
+                    : session.RepairAssigneeAccountId == null ? RepairTaskStatus.Unassigned : RepairTaskStatus.Assigned,
+                CreationBlock = !canManageOrders ? (RepairTaskCreationBlock?)RepairTaskCreationBlock.NoPermission
+                    : stopped ? RepairTaskCreationBlock.Stopped
+                    : completed ? RepairTaskCreationBlock.Completed
+                    : requestClosed ? RepairTaskCreationBlock.RequestClosed
+                    : awaitingReturn ? RepairTaskCreationBlock.AwaitingReturn
+                    : inProgress ? RepairTaskCreationBlock.OrderInProgress
+                    : pendingApproval ? RepairTaskCreationBlock.PendingApproval
+                    : hasDraft ? RepairTaskCreationBlock.DraftExists
+                    : session.RepairRequestLineId != null && (assigneeId == null || session.RepairAssigneeAccountId != assigneeId)
+                        ? RepairTaskCreationBlock.AssigneeRequired
+                    : device.Status != EntityStatus.Active ? RepairTaskCreationBlock.DeviceLocked
+                    : device.Quantity != 1 ? RepairTaskCreationBlock.DeviceNotReceived
+                    : device.Condition == DeviceCondition.Missing ? RepairTaskCreationBlock.DeviceMissing
+                    : context.Set<ExportDeviceGuard>().Any(hold => hold.DeviceId == device.Id) ? RepairTaskCreationBlock.DeviceInExport
+                    : heldFor == DeviceOperationKind.Loan ? RepairTaskCreationBlock.DeviceInLoan
+                    : heldFor == DeviceOperationKind.Transfer ? RepairTaskCreationBlock.DeviceInTransfer
+                    : heldFor == DeviceOperationKind.Receipt ? RepairTaskCreationBlock.DeviceInReceipt
+                    : heldFor != null || context.Set<ServiceOrderDeviceHold>().Any(hold => hold.DeviceId == device.Id)
+                        ? RepairTaskCreationBlock.DeviceInService
+                    : session.RepairRequestLineId == null && device.Condition != DeviceCondition.Damaged
+                        ? RepairTaskCreationBlock.DeviceNotDamaged
+                    : null
+            };
+
+        if (query.OpenOnly)
+            tasks = tasks.Where(x => !x.RequestClosed && x.Status != RepairTaskStatus.Completed && x.Status != RepairTaskStatus.Stopped);
+        if (query.Status is { } status) tasks = tasks.Where(x => x.Status == status);
+
+        var count = await tasks.CountAsync(ct);
+        var sorted = query.Descending ? tasks.OrderByDescending(x => x.SortAt) : tasks.OrderBy(x => x.SortAt);
+        var page = await sorted.ThenBy(x => x.Id).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToListAsync(ct);
+        var ids = page.Select(x => x.Id).ToArray();
+        var visibleOrders = orderItems.Where(item => ids.Contains(item.SessionId));
+        if (!canManageOrders)
+        {
+            visibleOrders = visibleOrders.Where(item => context.Set<RepairRequestAttempt>().Any(attempt =>
+                attempt.DamageSessionId == item.SessionId && attempt.OrderId == item.OrderId
+                && context.Set<DeviceDamageSession>().Any(session => session.Id == item.SessionId
+                    && session.RepairRequestLineId == attempt.LineId)));
+        }
+        var attached = ids.Length > 0
+            ? await visibleOrders.OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.OrderCode).ToListAsync(ct)
+            : [];
+        var byTask = attached.ToLookup(item => item.SessionId, item =>
+            new RepairTaskOrderRow(item.OrderCode, item.ItemNo, item.Status, item.Result, item.Method));
+        var items = page.Select(x => new RepairTaskRow(x.Id, x.LineId, x.RequestCode, x.RequestTitle, x.DeviceCode, x.DeviceName,
+            x.DepartmentCode, x.AssigneeCode, x.AssigneeName, x.OpenedAt, x.AssignedAt, x.Status, x.CreationBlock is null,
+            byTask[x.Id].ToArray()) { CreationBlock = x.CreationBlock, WorkDescription = x.WorkDescription }).ToArray();
         return new(items, count, query.Page, query.PageSize);
     }
 }
