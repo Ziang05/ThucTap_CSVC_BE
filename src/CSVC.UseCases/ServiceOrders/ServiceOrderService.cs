@@ -36,19 +36,22 @@ public sealed partial class ServiceOrderService(
         var actor = await RequireActorAsync(null, ct);
         Validate(query);
         if (query.CreatedFrom > query.CreatedTo) throw Validation("The creation date range is invalid.");
-        var page = await orders.ListAsync(query, actor, ct);
+        var repairViewer = await GetRepairViewerAsync(actor, ct);
+        var page = await orders.ListAsync(query, actor, repairViewer, ct);
         var codes = await AccountCodesAsync(page.Items, ct);
-        return new(page.Items.Select(x => ToDto(x, codes)).ToArray(), page.TotalCount, page.Page, page.PageSize);
+        return new(page.Items.Select(x => ToDto(x, codes, repairViewer: repairViewer)).ToArray(), page.TotalCount, page.Page, page.PageSize);
     }
 
     public async Task<ServiceOrderDto> GetAsync(string code, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct);
+        var actor = await RequireActorAsync(null, ct);
+        var repairViewer = await GetRepairViewerAsync(actor, ct);
         var order = await LoadAsync(code, false, ct);
+        RequireDocumentRead(VisibleItems(order, repairViewer));
         var heldDeviceIds = order.Status is ServiceWorkflowStatus.Created or ServiceWorkflowStatus.PendingApproval
             ? await orders.FindHeldDeviceIdsAsync(order.Id, ct)
             : null;
-        return ToDto(order, await AccountCodesAsync([order], ct), heldDeviceIds);
+        return ToDto(order, await AccountCodesAsync([order], ct), heldDeviceIds, repairViewer);
     }
 
     public Task<ServiceOrderDto> CreateAsync(CreateServiceOrderRequest request, CancellationToken ct)
@@ -60,8 +63,11 @@ public sealed partial class ServiceOrderService(
     public Task<ServiceOrderDto> StartAssignedRepairAsync(CreateServiceOrderRequest request, Guid assignedById, CancellationToken ct)
         => CreateCoreAsync(request, null, ct, assignedById);
 
+    public Task<ServiceOrderDto> CreateAssignedRepairDraftAsync(CreateServiceOrderRequest request, Guid assignedById, CancellationToken ct)
+        => CreateCoreAsync(request, null, ct, assignedById, saveAssignedDraft: true);
+
     private Task<ServiceOrderDto> CreateCoreAsync(CreateServiceOrderRequest request, Guid? sourceRequestId, CancellationToken ct,
-        Guid? assignedById = null)
+        Guid? assignedById = null, bool saveAssignedDraft = false)
         => transaction.ExecuteAsync(async token =>
         {
             var actor = await RequireActorAsync(null, token);
@@ -71,7 +77,10 @@ public sealed partial class ServiceOrderService(
             if (existing is not null)
             {
                 if (existing.CreatedByAccountId != actor || existing.CreateRequestHash != hash || existing.SourceRequestId != sourceRequestId) throw IdempotencyConflict();
-                return ToDto(existing, await AccountCodesAsync([existing], token));
+                if (assignedById is null && existing.RepairRequestAttempts.Count > 0) throw IdempotencyConflict();
+                var repairViewer = await GetRepairViewerAsync(actor, token);
+                RequireDocumentRead(VisibleItems(existing, repairViewer));
+                return ToDto(existing, await AccountCodesAsync([existing], token), repairViewer: repairViewer);
             }
             if (request.OrderType == ServiceOrderType.Repair && sourceRequestId is null && Clean(request.SourceRequestCode) is not null)
                 throw Conflict("REPAIR_SOURCE_REQUIRED", "Start repairs with a PMMS source through its assigned request.");
@@ -92,10 +101,8 @@ public sealed partial class ServiceOrderService(
             if (assignedById is not null)
             {
                 if (order.OrderType != ServiceOrderType.Repair || sourceRequestId is not null) throw Validation("Select an assigned repair.");
-                order.IsPrivate = false;
-                order.ApprovedByAccountId = assignedById;
-                order.ApprovedAt = now;
-                order.ApprovalRequestId = request.RequestId;
+                if (!saveAssignedDraft)
+                    AuthorizeAssignedRepair(order, assignedById.Value, request.RequestId, now);
             }
             var devices = await PopulateItemsAsync(order, request.Items, sourceRequestId is null, token, assignedById.HasValue);
             await orders.AddAsync(order, token);
@@ -116,22 +123,37 @@ public sealed partial class ServiceOrderService(
                 await procurement.AttachAsync(request.SourceRequestCode, RequestDocumentKind.Repair, order.DisplayCode, Guid.Empty,
                     sourceBindings, actor, token);
             }
-            if (sourceRequestId is not null || assignedById is not null)
-            {
-                foreach (var item in order.Items)
-                {
-                    if (await guards.ExistsAsync(g => g.DeviceId == item.DeviceId, token)) throw Busy();
-                    await holds.AddAsync(new ServiceOrderDeviceHold { DeviceId = item.DeviceId, ServiceOrderId = order.Id,
-                        ServiceOrderItemId = item.Id, HeldByAccountId = assignedById ?? actor, HeldAt = now }, token);
-                    item.ExecutionStatus = ServiceItemStatus.InProgress; item.Version++;
-                    await AuditAsync(order, request.RequestId, actor, "HOLD_ACQUIRED", null, item, null, token);
-                }
-                order.Status = ServiceWorkflowStatus.InProgress; order.Version++;
-                var action = assignedById is null ? "SOURCE_EXECUTION_STARTED" : "ASSIGNED_REPAIR_STARTED";
-                await AuditAsync(order, request.RequestId, actor, action, null, null, null, token);
-            }
+            if (sourceRequestId is not null || assignedById is not null && !saveAssignedDraft)
+                await BeginExecutionAsync(order, request.RequestId, actor, assignedById ?? actor, now, token);
             return ToDto(order, await AccountCodesAsync([order], token));
         }, ct);
+
+    private static void AuthorizeAssignedRepair(ServiceOrder order, Guid assignedById, Guid requestId, DateTimeOffset now)
+    {
+        order.IsPrivate = false;
+        // The approval fields satisfy the service/export integrity constraints. The audit event names the actor who starts the work.
+        order.ApprovedByAccountId = assignedById;
+        order.ApprovedAt = now;
+        order.ApprovalRequestId = requestId;
+    }
+
+    private async Task BeginExecutionAsync(ServiceOrder order, Guid requestId, Guid actor, Guid heldById,
+        DateTimeOffset now, CancellationToken ct, ServiceWorkflowStatus? previousStatus = null)
+    {
+        previousStatus ??= order.Status;
+        foreach (var item in order.Items)
+        {
+            if (await guards.ExistsAsync(g => g.DeviceId == item.DeviceId, ct)) throw Busy();
+            await holds.AddAsync(new ServiceOrderDeviceHold { DeviceId = item.DeviceId, ServiceOrderId = order.Id,
+                ServiceOrderItemId = item.Id, HeldByAccountId = heldById, HeldAt = now }, ct);
+            item.ExecutionStatus = ServiceItemStatus.InProgress; item.Version++;
+            await AuditAsync(order, requestId, actor, "HOLD_ACQUIRED", null, item, null, ct);
+        }
+        order.Status = ServiceWorkflowStatus.InProgress;
+        order.Version++;
+        var action = order.SourceRequestId.HasValue ? "SOURCE_EXECUTION_STARTED" : "ASSIGNED_REPAIR_STARTED";
+        await AuditAsync(order, requestId, actor, action, previousStatus, null, null, ct);
+    }
 
     private async Task<IReadOnlyList<Device>> PopulateItemsAsync(ServiceOrder order, IReadOnlyList<ServiceItemRequest> inputs,
         bool linkOpenByDefault, CancellationToken ct, bool fromAssignedTask = false)
@@ -225,7 +247,7 @@ public sealed partial class ServiceOrderService(
             Validate(request); RequireRequest(request.RequestId);
             var reason = Clean(request.Reason) ?? throw Validation("A cancel reason is required.");
             var order = await LoadAsync(code, true, token);
-            if (order.CreatedByAccountId != actor && !await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, actor, token)) throw Forbidden();
+            if (order.RepairRequestAttempts.Count == 0 && order.CreatedByAccountId != actor && !await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, actor, token)) throw Forbidden();
             if (order.CancelRequestId == request.RequestId)
             {
                 if (order.CanceledByAccountId != actor || order.CancelReason != reason) throw IdempotencyConflict();
@@ -326,15 +348,21 @@ public sealed partial class ServiceOrderService(
 
     public async Task<PagedResult<ServiceHistoryDto>> HistoryAsync(string code, ServiceHistoryQuery query, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct); Validate(query);
-        return await orders.HistoryAsync((await LoadAsync(code, false, ct)).Id, query, ct);
+        var actor = await RequireActorAsync(null, ct); Validate(query);
+        var order = await LoadAsync(code, false, ct);
+        var visible = VisibleItems(order, await GetRepairViewerAsync(actor, ct)).ToArray();
+        RequireDocumentRead(visible);
+        return await orders.HistoryAsync(order.Id, query, RestrictHistory(visible, order.Items.Count), ct);
     }
 
     public async Task<PagedResult<ServiceHistoryDto>> ExportHistoryAsync(string code, ServiceHistoryQuery query, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct); Validate(query);
+        var actor = await RequireActorAsync(null, ct); Validate(query);
         var order = await LoadExportAsync(code, false, ct);
-        return await orders.ExportHistoryAsync(order.ExportSlips.Single(x => x.DisplayCode == Code(code)).Id, query, ct);
+        var slip = Export(order, code);
+        var visible = VisibleExportItems(slip, order, await GetRepairViewerAsync(actor, ct)).ToArray();
+        RequireDocumentRead(visible);
+        return await orders.ExportHistoryAsync(slip.Id, query, RestrictHistory(visible, slip.Items.Count), ct);
     }
 
     private async Task<Guid> RequireActorAsync(string? requiredRole, CancellationToken ct)
@@ -354,6 +382,8 @@ public sealed partial class ServiceOrderService(
 
     private async Task ValidateDeviceAsync(Device device, ServiceOrderType type, CancellationToken ct)
     {
+        if (type == ServiceOrderType.Repair && device.Status != EntityStatus.Active)
+            throw Conflict("DEVICE_LOCKED", "Thiết bị đã bị khóa và không thể lập hoặc bắt đầu phiếu sửa chữa.");
         if (device.Quantity != 1) throw Conflict("DEVICE_NOT_RECEIVED", "The device has not been received yet.");
         if (device.Condition == DeviceCondition.Missing || (type == ServiceOrderType.Maintenance && device.Condition != DeviceCondition.Good))
             throw Conflict("DEVICE_NOT_AVAILABLE", "The device condition is incompatible with this service order.");
@@ -421,6 +451,28 @@ public sealed partial class ServiceOrderService(
                 maintenancePeriodStatus = item?.MaintenancePeriod?.Status.ToString(), relatedExportSlipCode = cause?.DisplayCode, cancelReason = order.CancelReason })
         }, ct);
 
+    private async Task<Guid?> GetRepairViewerAsync(Guid actor, CancellationToken ct)
+    {
+        var account = await unitOfWork.Accounts.GetByIdAsync(actor, ct) ?? throw Forbidden();
+        return (await unitOfWork.Roles.GetByIdAsync(account.RoleId, ct))?.Code == RoleCodes.EquipmentManager ? null : actor;
+    }
+
+    private static IEnumerable<ServiceOrderItem> VisibleItems(ServiceOrder order, Guid? repairViewer)
+        => repairViewer is not { } viewer || order.RepairRequestAttempts.Count == 0 ? order.Items : order.Items
+            .Where(item => IsAssignedRepairItem(order, item)
+                && item.DamageSession?.RepairAssignees.Any(member => member.AccountId == viewer) == true);
+
+    private static IEnumerable<ServiceOrderItem> VisibleExportItems(ExportSlip slip, ServiceOrder order, Guid? repairViewer)
+        => VisibleItems(order, repairViewer).Where(item => slip.Items.Any(line => line.ServiceOrderItemId == item.Id));
+
+    private static void RequireDocumentRead(IEnumerable<ServiceOrderItem> visible)
+    {
+        if (!visible.Any()) throw Missing("SERVICE_ORDER_NOT_FOUND");
+    }
+
+    private static Guid[]? RestrictHistory(ServiceOrderItem[] visible, int total)
+        => visible.Length == total ? null : visible.Select(item => item.Id).ToArray();
+
     private static bool IsAssignedRepairItem(ServiceOrder order, ServiceOrderItem item)
         => order.RepairRequestAttempts.Any(attempt => attempt.DamageSessionId == item.DamageSessionId);
 
@@ -442,7 +494,7 @@ public sealed partial class ServiceOrderService(
     private async Task<ServiceOrder> LoadAsync(string code, bool tracked, CancellationToken ct, bool review = false, bool itemAction = false)
     {
         var order = await orders.GetAggregateAsync(Code(code), tracked, ct) ?? throw Missing("SERVICE_ORDER_NOT_FOUND");
-        if (order.IsPrivate && order.CreatedByAccountId != current.AccountId) throw Missing("SERVICE_ORDER_NOT_FOUND");
+        if (order.IsPrivate && order.RepairRequestAttempts.Count == 0 && order.CreatedByAccountId != current.AccountId) throw Missing("SERVICE_ORDER_NOT_FOUND");
         if (tracked && !itemAction) RequireAssignedRepairItems(order, order.Items);
         if (tracked && !review) await assignment.RequireDocumentAsync(CSVC.Core.ProcurementRequests.RequestDocumentKind.Repair, order.DisplayCode, current.AccountId!.Value, ct, allowClosed: true);
         return order;
@@ -465,11 +517,15 @@ public sealed partial class ServiceOrderService(
     private static string? ActorCode(IReadOnlyDictionary<Guid, string> codes, Guid? id)
         => id is { } value && codes.TryGetValue(value, out var code) ? code : null;
 
-    private ServiceOrderDto ToDto(ServiceOrder o, IReadOnlyDictionary<Guid, string> codes, IReadOnlySet<Guid>? heldDeviceIds = null)
-        => new(o.DisplayCode, o.OrderType, o.Status, ActorCode(codes, o.CreatedByAccountId)!, o.CreatedAt,
+    private ServiceOrderDto ToDto(ServiceOrder o, IReadOnlyDictionary<Guid, string> codes, IReadOnlySet<Guid>? heldDeviceIds = null,
+        Guid? repairViewer = null)
+    {
+        var visible = VisibleItems(o, repairViewer).OrderBy(item => item.ItemNo).ToArray();
+        var allVisible = visible.Length == o.Items.Count;
+        return new(o.DisplayCode, o.OrderType, o.Status, ActorCode(codes, o.CreatedByAccountId)!, o.CreatedAt,
             ActorCode(codes, o.ApprovedByAccountId), o.ApprovedAt, ActorCode(codes, o.CanceledByAccountId), o.CanceledAt,
-            o.CancelReason, o.CompletedAt, o.Notes, o.Version, o.Items.Count,
-            o.Items.OrderBy(i => i.ItemNo).Select(i => new ServiceOrderItemDto(i.ItemNo, i.DeviceCodeSnapshot, i.DeviceNameSnapshot,
+            allVisible ? o.CancelReason : null, o.CompletedAt, allVisible ? o.Notes : null, o.Version, visible.Length,
+            visible.Select(i => new ServiceOrderItemDto(i.ItemNo, i.DeviceCodeSnapshot, i.DeviceNameSnapshot,
                 i.SerialSnapshot, i.ExecutionMethod, i.ExecutionStatus, i.WorkDescription, i.ResultDescription,
                 ActorCode(codes, i.ResultRecordedByAccountId), i.ResultRecordedAt, i.Notes, i.Version) {
                     HeldByAnotherOrder = heldDeviceIds?.Contains(i.DeviceId),
@@ -477,10 +533,16 @@ public sealed partial class ServiceOrderService(
                     DamageReportCode = i.RepairDetail?.DamageReport?.ReportCode, DamageSessionId = i.DamageSessionId,
                     MaintenancePeriodId = i.MaintenancePeriodId, MaintenanceDueOn = i.MaintenancePeriod?.DueOn, PerformedOn = i.PerformedOn
                 }).ToArray(),
-            o.ExportSlips.OrderBy(e => e.SequenceNo).Select(e => ToExportDto(e, o, codes)).ToArray()) { SpecializedHandlingReason = o.SpecializedHandlingReason, SourceRequestCode = o.SourceRequestCode,
+            o.ExportSlips.Where(e => e.Items.Any(line => visible.Any(i => i.Id == line.ServiceOrderItemId)))
+                .OrderBy(e => e.SequenceNo).Select(e => ToExportDto(e, o, codes, repairViewer)).ToArray()) {
+                SpecializedHandlingReason = allVisible ? o.SpecializedHandlingReason : null, SourceRequestCode = o.SourceRequestCode,
+                IsTaskRepair = o.RepairRequestAttempts.Count > 0,
+                CanEditDraft = o.Status == ServiceWorkflowStatus.Created && (o.RepairRequestAttempts.Count > 0
+                    ? o.Items.All(i => CanExecuteAssignedItem(o, i)) : o.CreatedByAccountId == current.AccountId),
                 ExecutionStartedAt = o.ExecutionStartedAt, ExecutionStartedByAccountCode = ActorCode(codes, o.ExecutionStartedByAccountId),
                 CanExecute = o.RepairRequestAttempts.Count > 0 ? o.Items.Any(i => IsAssignedRepairItem(o, i) && CanExecuteAssignedItem(o, i))
                     : o.SourceRequestId is null || (o.SourceRequest?.AssigneeAccountId ?? o.CreatedByAccountId) == current.AccountId };
+    }
 
     private async Task<Guid?> ResolveDamageSessionLockedAsync(Guid deviceId, Guid? reportId, ServiceItemRequest input,
         bool linkOpenByDefault, CancellationToken ct)

@@ -12,6 +12,8 @@ public sealed record ServiceOrderDto(string DisplayCode, ServiceOrderType OrderT
     public string? ExecutionStartedByAccountCode { get; init; }
     public DateTimeOffset? ExecutionStartedAt { get; init; }
     public bool CanExecute { get; init; }
+    public bool IsTaskRepair { get; init; }
+    public bool CanEditDraft { get; init; }
 }
 
 public sealed record ServiceOrderItemDto(int ItemNo, string DeviceCode, string DeviceName, string? Serial,

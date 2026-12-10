@@ -43,7 +43,7 @@ public sealed partial class ServiceOrderService
             if (prior is not null)
             {
                 if (prior.CreatedByAccountId != actor || prior.CreateRequestHash != hash) throw IdempotencyConflict();
-                return await ToReturnDtoAsync(prior, token);
+                return await ToReturnDtoAsync(prior, token, await GetRepairViewerAsync(actor, token));
             }
             var now = clock.GetUtcNow();
             if (request.ReceivedAt > now) throw Validation("receivedAt cannot be in the future.");
@@ -92,23 +92,28 @@ public sealed partial class ServiceOrderService
 
     public async Task<ExportReturnDto> GetReturnAsync(string code, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct);
-        return await ToReturnDtoAsync(await orders.GetReturnAsync(Code(code), ct) ?? throw Missing("EXPORT_RETURN_NOT_FOUND"), ct);
+        var actor = await RequireActorAsync(null, ct);
+        var slip = await orders.GetReturnAsync(Code(code), ct) ?? throw Missing("EXPORT_RETURN_NOT_FOUND");
+        return await ToReturnDtoAsync(slip, ct, await GetRepairViewerAsync(actor, ct));
     }
     public async Task<PagedResult<ExportReturnDto>> ListReturnsAsync(ExportReturnListQuery query, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct); Validate(query);
-        var page = await orders.ListReturnsAsync(query, ct);
+        var actor = await RequireActorAsync(null, ct); Validate(query);
+        var repairViewer = await GetRepairViewerAsync(actor, ct);
+        var page = await orders.ListReturnsAsync(query, repairViewer, ct);
         var parents = await orders.GetByExportIdsAsync(page.Items.Select(r => r.ExportSlipId).Distinct().ToArray(), ct);
         var codes = await orders.AccountCodesAsync(page.Items.SelectMany(r => new[] { r.CreatedByAccountId, r.ReceivedByAccountId }).Distinct(), ct);
-        var result = page.Items.Select(r => ToReturnDto(r, parents.Single(o => o.ExportSlips.Any(e => e.Id == r.ExportSlipId)), codes)).ToArray();
+        var result = page.Items.Select(r => ToReturnDto(r, parents.Single(o => o.ExportSlips.Any(e => e.Id == r.ExportSlipId)), codes, repairViewer)).ToArray();
         return new(result, page.TotalCount, page.Page, page.PageSize);
     }
     public async Task<PagedResult<ServiceHistoryDto>> ReturnHistoryAsync(string code, ServiceHistoryQuery query, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct); Validate(query);
+        var actor = await RequireActorAsync(null, ct); Validate(query);
         var slip = await orders.GetReturnAsync(Code(code), ct) ?? throw Missing("EXPORT_RETURN_NOT_FOUND");
-        return await orders.ReturnHistoryAsync(slip.Id, query, ct);
+        var order = (await orders.GetByExportIdsAsync([slip.ExportSlipId], ct)).SingleOrDefault() ?? throw Missing("EXPORT_SLIP_NOT_FOUND");
+        var visible = VisibleReturnItems(slip, order, await GetRepairViewerAsync(actor, ct)).ToArray();
+        RequireDocumentRead(visible);
+        return await orders.ReturnHistoryAsync(slip.Id, query, RestrictHistory(visible, slip.Items.Count), ct);
     }
     private Task AuditReturnAsync(ExportReturnSlip slip, ExportReturnSlipItem? item, Guid actor, string action, CancellationToken ct)
         => returnHistory.AddAsync(new ExportReturnHistory { ReturnSlipId = slip.Id, ReturnSlipItemId = item?.Id, RequestId = slip.CreateRequestId,
@@ -116,19 +121,31 @@ public sealed partial class ServiceOrderService
             ActorAccountId = actor, ActionCode = action, Outcome = AuditOutcome.Success, OccurredAt = clock.GetUtcNow(),
             AfterData = JsonSerializer.Serialize(new { returnCode = slip.DisplayCode, deviceCode = item?.DeviceCodeSnapshot,
                 conditionAtReturn = item?.ConditionAtReturn.ToString(), receivedAt = slip.ReceivedAt, createdAt = slip.CreatedAt }) }, ct);
-    private async Task<ExportReturnDto> ToReturnDtoAsync(ExportReturnSlip slip, CancellationToken ct)
+    private async Task<ExportReturnDto> ToReturnDtoAsync(ExportReturnSlip slip, CancellationToken ct, Guid? repairViewer = null)
     {
         var order = (await orders.GetByExportIdsAsync([slip.ExportSlipId], ct)).SingleOrDefault() ?? throw Missing("EXPORT_SLIP_NOT_FOUND");
         var codes = await orders.AccountCodesAsync([slip.CreatedByAccountId, slip.ReceivedByAccountId], ct);
-        return ToReturnDto(slip, order, codes);
+        return ToReturnDto(slip, order, codes, repairViewer);
     }
-    private static ExportReturnDto ToReturnDto(ExportReturnSlip slip, ServiceOrder order, IReadOnlyDictionary<Guid,string> codes)
+    private static IEnumerable<ServiceOrderItem> VisibleReturnItems(ExportReturnSlip slip, ServiceOrder order, Guid? repairViewer)
     {
         var export = order.ExportSlips.Single(e => e.Id == slip.ExportSlipId);
+        return VisibleExportItems(export, order, repairViewer).Where(item =>
+            export.Items.Any(line => line.ServiceOrderItemId == item.Id && slip.Items.Any(returned => returned.ExportSlipItemId == line.Id)));
+    }
+
+    private static ExportReturnDto ToReturnDto(ExportReturnSlip slip, ServiceOrder order, IReadOnlyDictionary<Guid,string> codes, Guid? repairViewer)
+    {
+        var export = order.ExportSlips.Single(e => e.Id == slip.ExportSlipId);
+        var visible = VisibleReturnItems(slip, order, repairViewer).ToDictionary(item => item.Id);
+        RequireDocumentRead(visible.Values);
+        var exportedById = export.Items.ToDictionary(line => line.Id);
+        var allVisible = visible.Count == slip.Items.Count;
         return new(slip.DisplayCode, export.DisplayCode, slip.SequenceNo, slip.Status, slip.FacilityNameSnapshot,
             slip.HandoverPersonName, slip.HandoverPersonContact, ActorCode(codes, slip.ReceivedByAccountId)!, slip.ReceivedAt,
-            ActorCode(codes, slip.CreatedByAccountId)!, slip.CreatedAt, slip.Notes, slip.Version,
-            slip.Items.Select(i => new ExportReturnItemDto(order.Items.Single(si => si.Id == export.Items.Single(ei => ei.Id == i.ExportSlipItemId).ServiceOrderItemId).ItemNo,
+            ActorCode(codes, slip.CreatedByAccountId)!, slip.CreatedAt, allVisible ? slip.Notes : null, slip.Version,
+            slip.Items.Where(i => visible.ContainsKey(exportedById[i.ExportSlipItemId].ServiceOrderItemId))
+                .Select(i => new ExportReturnItemDto(visible[exportedById[i.ExportSlipItemId].ServiceOrderItemId].ItemNo,
                 i.DeviceCodeSnapshot, i.DeviceNameSnapshot, i.SerialSnapshot, i.ConditionAtReturn, i.ReturnNote)).OrderBy(i => i.ItemNo).ToArray());
     }
 }

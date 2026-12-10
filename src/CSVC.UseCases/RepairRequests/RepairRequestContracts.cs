@@ -79,7 +79,7 @@ public sealed record RepairTaskOrderRow(string Code, int ItemNo, ServiceWorkflow
     ServiceItemStatus? Result, ExecutionMethod Method);
 
 public enum RepairRequestListStatus { AwaitingAssignment, Assigned, InProgress, ReadyToClose, Closed, ClosedEarly }
-public enum RepairRequestAssignmentFilter { Unassigned, Partial, FullyAssigned }
+public enum RepairRequestAssignmentFilter { Unassigned, Partial, FullyAssigned, NeedsAssignment }
 public enum RepairRequestSort { CreatedAt, Title, Code, Department, Status, Results }
 
 public sealed class RepairRequestSearchQuery
@@ -98,4 +98,4 @@ public sealed class RepairRequestSearchQuery
 }
 
 public sealed record RepairRequestListRow(string Code, string Title, string DepartmentCode, string DepartmentName,
-    DateTimeOffset CreatedAt, RepairRequestListStatus Status, int DeviceCount, int AssignedCount, int ResultCount);
+    DateTimeOffset CreatedAt, RepairRequestListStatus Status, int DeviceCount, int AssignedCount, int ResultCount, int UnassignedCount);

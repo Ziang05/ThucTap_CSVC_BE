@@ -20,7 +20,10 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             from item in context.ServiceOrderItems
             join order in context.ServiceOrders on item.ServiceOrderId equals order.Id
             where item.DamageSessionId != null && order.OrderType == ServiceOrderType.Repair
-                && (!order.IsPrivate || order.CreatedByAccountId == viewerId)
+                && (!order.IsPrivate || order.CreatedByAccountId == viewerId
+                    || canManageOrders && order.RepairRequestAttempts.Any(a => a.DamageSessionId == item.DamageSessionId)
+                    && (assigneeId == null || context.Set<DamageSessionRepairAssignee>().Any(member =>
+                        member.DamageSessionId == item.DamageSessionId && member.AccountId == viewerId)))
             select new
             {
                 SessionId = item.DamageSessionId!.Value, OrderId = order.Id, OrderCode = order.DisplayCode,

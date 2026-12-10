@@ -16,25 +16,29 @@ public sealed partial class ServiceOrderService
 {
     public async Task<PagedResult<ExportSlipDto>> ListExportsAsync(ExportSlipListQuery query, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct); Validate(query);
+        var actor = await RequireActorAsync(null, ct); Validate(query);
+        var repairViewer = await GetRepairViewerAsync(actor, ct);
         if (query.PlannedFrom > query.PlannedTo || query.CreatedFrom > query.CreatedTo)
             throw Validation("The export date range is invalid.");
-        var page = await orders.ListExportsAsync(query, ct);
+        var page = await orders.ListExportsAsync(query, repairViewer, ct);
         var parents = await orders.GetByExportIdsAsync(page.Items.Select(e => e.Id).ToArray(), ct);
         var codes = await AccountCodesAsync(parents, ct);
         var result = page.Items.Select(slip =>
         {
             var order = parents.Single(o => o.Id == slip.ServiceOrderId);
-            return ToExportDto(order.ExportSlips.Single(e => e.Id == slip.Id), order, codes);
+            return ToExportDto(order.ExportSlips.Single(e => e.Id == slip.Id), order, codes, repairViewer);
         }).ToArray();
         return new(result, page.TotalCount, page.Page, page.PageSize);
     }
 
     public async Task<ExportSlipDto> GetExportAsync(string code, CancellationToken ct)
     {
-        await RequireActorAsync(null, ct);
+        var actor = await RequireActorAsync(null, ct);
+        var repairViewer = await GetRepairViewerAsync(actor, ct);
         var order = await LoadExportAsync(code, false, ct);
-        return ToExportDto(order.ExportSlips.Single(e => e.DisplayCode == Code(code)), order, await AccountCodesAsync([order], ct));
+        var slip = Export(order, code);
+        RequireDocumentRead(VisibleExportItems(slip, order, repairViewer));
+        return ToExportDto(slip, order, await AccountCodesAsync([order], ct), repairViewer);
     }
 
     public Task<ExportSlipDto> CreateExportAsync(CreateExportSlipRequest request, CancellationToken ct)
@@ -50,7 +54,10 @@ public sealed partial class ServiceOrderService
             {
                 if (prior.ActorAccountId != actor || prior.RequestPayloadHash != hash) throw IdempotencyConflict();
                 var priorOrder = await LoadAsync(Code(request.ServiceOrderCode), false, token);
-                return ToExportDto(priorOrder.ExportSlips.Single(e => e.Id == prior.ExportSlipId), priorOrder, await AccountCodesAsync([priorOrder], token));
+                var priorSlip = priorOrder.ExportSlips.Single(e => e.Id == prior.ExportSlipId);
+                var repairViewer = await GetRepairViewerAsync(actor, token);
+                RequireDocumentRead(VisibleExportItems(priorSlip, priorOrder, repairViewer));
+                return ToExportDto(priorSlip, priorOrder, await AccountCodesAsync([priorOrder], token), repairViewer);
             }
             var order = await LoadAsync(request.ServiceOrderCode, true, token, review: true, itemAction: true);
             RequireApprovedExportSource(order);
@@ -297,13 +304,17 @@ public sealed partial class ServiceOrderService
     private static string? FacilityContact(CSVC.Core.Suppliers.Supplier supplier)
         => Clean(string.Join(" | ", new[] { Clean(supplier.Phone), Clean(supplier.Email) }.Where(x => x is not null)));
     private static string Hash(object value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value))));
-    private ExportSlipDto ToExportDto(ExportSlip e, ServiceOrder o, IReadOnlyDictionary<Guid, string> codes)
-        => new(e.DisplayCode, o.DisplayCode, o.OrderType, e.SequenceNo, e.Status, e.FacilityNameSnapshot,
-            e.FacilityAddressSnapshot, e.FacilityContactSnapshot, e.PlannedExportAt, e.Notes,
+    private ExportSlipDto ToExportDto(ExportSlip e, ServiceOrder o, IReadOnlyDictionary<Guid, string> codes,
+        Guid? repairViewer = null)
+    {
+        var visible = VisibleExportItems(e, o, repairViewer).Select(item => item.Id).ToHashSet();
+        var allVisible = visible.Count == e.Items.Count;
+        return new(e.DisplayCode, o.DisplayCode, o.OrderType, e.SequenceNo, e.Status, e.FacilityNameSnapshot,
+            e.FacilityAddressSnapshot, e.FacilityContactSnapshot, e.PlannedExportAt, allVisible ? e.Notes : null,
             ActorCode(codes, e.CreatedByAccountId)!, e.CreatedAt, ActorCode(codes, e.ApprovedByAccountId), e.ApprovedAt,
             ActorCode(codes, e.LastEditedByAccountId), e.LastEditedAt, ActorCode(codes, e.CanceledByAccountId), e.CanceledAt,
-            e.CancelReason, e.CompletedAt, e.Version,
-            e.Items.Select(l => new ExportSlipItemDto(o.Items.Single(i => i.Id == l.ServiceOrderItemId).ItemNo, l.DeviceCodeSnapshot,
+            allVisible ? e.CancelReason : null, e.CompletedAt, e.Version,
+            e.Items.Where(line => visible.Contains(line.ServiceOrderItemId)).Select(l => new ExportSlipItemDto(o.Items.Single(i => i.Id == l.ServiceOrderItemId).ItemNo, l.DeviceCodeSnapshot,
                 l.DeviceNameSnapshot, l.SerialSnapshot, l.Result, ActorCode(codes, l.ResultRecordedByAccountId), l.ResultRecordedAt,
                 l.RecipientName, l.RecipientContact, l.FailureReason, l.EvidenceRef, l.Version, l.ReturnItem is not null)
                 {
@@ -320,4 +331,5 @@ public sealed partial class ServiceOrderService
             CanManageAssignedItems = o.RepairRequestAttempts.Count == 0 ? null : o.Items
                 .Where(item => e.Items.Any(line => line.ServiceOrderItemId == item.Id)).All(item => CanExecuteAssignedItem(o, item))
         };
+    }
 }

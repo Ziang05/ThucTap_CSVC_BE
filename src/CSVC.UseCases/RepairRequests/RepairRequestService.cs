@@ -294,7 +294,7 @@ public sealed class RepairRequestService(
             return orderDto.DisplayCode;
         }, ct);
 
-    public Task<string> StartSelectedTasksAsync(CreateServiceOrderRequest input, CancellationToken ct)
+    public Task<string> StartSelectedTasksAsync(CreateServiceOrderRequest input, CancellationToken ct, bool saveDraft = false)
         => transaction.ExecuteAsync(async token =>
         {
             var actor = await ActorAsync(token, RoleCodes.EquipmentStaff);
@@ -321,7 +321,9 @@ public sealed class RepairRequestService(
                 var registered = await attempts.FindAsync(x => x.OrderId == existing.Id, token);
                 if (!registered.Select(x => x.DamageSessionId).ToHashSet().SetEquals(sessionIds))
                     throw Conflict("Mã lưu phiếu đã được dùng cho các task khác.");
-                return (await serviceOrders.StartAssignedRepairAsync(input, approvers[0], token)).DisplayCode;
+                return (await (saveDraft
+                    ? serviceOrders.CreateAssignedRepairDraftAsync(input, approvers[0], token)
+                    : serviceOrders.StartAssignedRepairAsync(input, approvers[0], token))).DisplayCode;
             }
 
             var lineIds = selected.Select(x => x.RepairRequestLineId!.Value).ToArray();
@@ -338,7 +340,9 @@ public sealed class RepairRequestService(
             if (selected.Any(x => x.ClosedAt.HasValue) || selectedLines.Any(x => x.Stopped || !CanStart(history[x.Id])))
                 throw Conflict("Một task đã đóng, dừng hoặc có phiếu đang xử lý. Tải lại danh sách và chọn lại.");
 
-            var order = await serviceOrders.StartAssignedRepairAsync(input, approvers[0], token);
+            var order = await (saveDraft
+                ? serviceOrders.CreateAssignedRepairDraftAsync(input, approvers[0], token)
+                : serviceOrders.StartAssignedRepairAsync(input, approvers[0], token));
             await uow.CommitAsync(token);
             var created = await orders.GetByCreateRequestAsync(input.RequestId, token)
                 ?? throw new InvalidOperationException("The repair order was not persisted.");

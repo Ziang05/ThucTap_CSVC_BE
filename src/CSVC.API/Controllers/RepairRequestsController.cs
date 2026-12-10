@@ -51,6 +51,10 @@ public sealed class RepairRequestsController(RepairRequestService service) : Aut
     public async Task<IActionResult> StartSelectedTasks(CreateServiceOrderRequest request, CancellationToken ct)
         => Ok(new { orderCode = await service.StartSelectedTasksAsync(request, ct) });
 
+    [HttpPost("tasks/drafts")]
+    public async Task<IActionResult> CreateSelectedTaskDraft(CreateServiceOrderRequest request, CancellationToken ct)
+        => Ok(new { orderCode = await service.StartSelectedTasksAsync(request, ct, saveDraft: true) });
+
     [HttpPost("{code}/close")]
     public async Task<IActionResult> Close(string code, CloseRepairRequest request, CancellationToken ct)
     {

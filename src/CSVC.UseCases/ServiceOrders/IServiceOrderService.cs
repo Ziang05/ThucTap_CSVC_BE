@@ -8,6 +8,7 @@ public interface IServiceOrderService
     Task<PagedResult<ServiceOrderDto>> ListAsync(ServiceOrderListQuery query, CancellationToken ct);
     Task<ServiceOrderDto> GetAsync(string code, CancellationToken ct);
     Task<ServiceOrderDto> CreateAsync(CreateServiceOrderRequest request, CancellationToken ct);
+    Task<ServiceOrderDto> CreateAssignedRepairDraftAsync(CreateServiceOrderRequest request, Guid assignedById, CancellationToken ct);
     Task<ServiceOrderDto> StartAssignedRepairAsync(CreateServiceOrderRequest request, Guid assignedById, CancellationToken ct);
     Task<ServiceOrderDto> StartSourceExecutionAsync(CreateServiceOrderRequest request, Guid sourceRequestId, CancellationToken ct);
     Task<ServiceOrderDto> EditDraftAsync(string code, EditServiceOrderDraftRequest request, CancellationToken ct);

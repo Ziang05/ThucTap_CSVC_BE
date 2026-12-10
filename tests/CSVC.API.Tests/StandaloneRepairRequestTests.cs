@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using CSVC.Core.Common;
 using CSVC.Core.ProcurementRequests;
 using CSVC.Core.DamageReports;
 using CSVC.Core.Devices;
@@ -157,6 +158,11 @@ public sealed class StandaloneRepairRequestTests
             items = new[] { new { itemNo = 1, conditionAtReturn = "Good" } }
         };
         await Post(fixture.Manager, "/api/v1/export-return-slips", returnInput, HttpStatusCode.Forbidden);
+        await fixture.InDb(async db =>
+        {
+            (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-003")).Status = EntityStatus.Locked;
+            await db.SaveChangesAsync();
+        });
         await Post(fixture.ForeignStaff, "/api/v1/export-return-slips", returnInput, HttpStatusCode.Created);
         externalOrder = await fixture.Staff.GetFromJsonAsync<JsonElement>(externalRoute);
         await Post(fixture.Manager, externalRoute + "/results", Result(externalOrder, "Completed"), HttpStatusCode.Forbidden);
@@ -363,6 +369,7 @@ public sealed class StandaloneRepairRequestTests
             first.DepartmentId = second.DepartmentId;
             var teammate = await db.Accounts.SingleAsync(x => x.AccountCode == "TK_FOREIGN");
             (await db.UserProfiles.SingleAsync(x => x.Id == teammate.UserProfileId)).DepartmentId = staffDepartment;
+            db.Suppliers.Add(new Supplier { DisplayCode = "NCC-REPAIR", Name = "Repair facility" });
             await db.SaveChangesAsync();
         });
         var created = await Post(fixture.Department, Requests, new
@@ -375,8 +382,19 @@ public sealed class StandaloneRepairRequestTests
         await Post(fixture.Manager, route + "/assignments", new
         {
             version = detail.GetProperty("version").GetInt32(), assigneeCode = "TK_STAFF",
-            lineIds = detail.GetProperty("lines").EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).ToArray()
+            lineIds = new[] { detail.GetProperty("lines")[0].GetProperty("id").GetGuid() }
         }, HttpStatusCode.NoContent);
+        var outstandingRoute = Requests + "/search?assignment=NeedsAssignment";
+        var outstanding = await fixture.Manager.GetFromJsonAsync<JsonElement>(outstandingRoute);
+        Assert.Equal(1, Assert.Single(outstanding.GetProperty("items").EnumerateArray()).GetProperty("unassignedCount").GetInt32());
+        detail = await fixture.Manager.GetFromJsonAsync<JsonElement>(route);
+        await Post(fixture.Manager, route + "/assignments", new
+        {
+            version = detail.GetProperty("version").GetInt32(), assigneeCode = "TK_STAFF",
+            lineIds = new[] { detail.GetProperty("lines")[1].GetProperty("id").GetGuid() }
+        }, HttpStatusCode.NoContent);
+        outstanding = await fixture.Manager.GetFromJsonAsync<JsonElement>(outstandingRoute);
+        Assert.Empty(outstanding.GetProperty("items").EnumerateArray());
         detail = await fixture.Staff.GetFromJsonAsync<JsonElement>(route);
         var items = detail.GetProperty("lines").EnumerateArray().Select((line, index) => new
         {
@@ -387,7 +405,7 @@ public sealed class StandaloneRepairRequestTests
             notes = "Device note " + index
         }).ToArray();
         var input = new { requestId = Guid.NewGuid(), orderType = "Repair", notes = "Shared order note", items };
-        var endpoint = Requests + "/tasks/orders";
+        var endpoint = Requests + "/tasks/drafts";
         await Post(fixture.Manager, endpoint, input, HttpStatusCode.Forbidden);
         var code = (await Post(fixture.Staff, endpoint, input)).GetProperty("orderCode").GetString();
         Assert.Equal(code, (await Post(fixture.Staff, endpoint, input)).GetProperty("orderCode").GetString());
@@ -400,6 +418,21 @@ public sealed class StandaloneRepairRequestTests
         Assert.Equal("Edited work 0", order.GetProperty("items")[0].GetProperty("workDescription").GetString());
         Assert.Equal("External", order.GetProperty("items")[1].GetProperty("executionMethod").GetString());
         Assert.Equal("Device note 1", order.GetProperty("items")[1].GetProperty("notes").GetString());
+
+        Assert.Equal("Created", order.GetProperty("status").GetString());
+        Assert.True(order.GetProperty("canEditDraft").GetBoolean());
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ForeignStaff.GetAsync(orderRoute)).StatusCode);
+        await fixture.InDb(async db => Assert.False(await db.DeviceOperationHolds.AnyAsync()));
+
+        var editedItems = items.Select((item, index) => index == 0 ? item with { workDescription = "Updated draft work" } : item).ToArray();
+        using var edit = await fixture.Staff.PutAsJsonAsync(orderRoute + "/draft", new
+        {
+            requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32(),
+            notes = "Revised shared note", items = editedItems
+        });
+        Assert.True(edit.IsSuccessStatusCode, await edit.Content.ReadAsStringAsync());
+        order = await fixture.Staff.GetFromJsonAsync<JsonElement>(orderRoute);
+        Assert.Equal("Updated draft work", order.GetProperty("items")[0].GetProperty("workDescription").GetString());
 
         var tasks = await fixture.Staff.GetFromJsonAsync<JsonElement>(Requests + "/tasks");
         Assert.All(tasks.GetProperty("items").EnumerateArray(), task =>
@@ -414,7 +447,53 @@ public sealed class StandaloneRepairRequestTests
         }, HttpStatusCode.NoContent);
         var sharedOrder = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(orderRoute);
         Assert.True(sharedOrder.GetProperty("items")[0].GetProperty("canExecute").GetBoolean());
-        Assert.False(sharedOrder.GetProperty("items")[1].GetProperty("canExecute").GetBoolean());
+        Assert.Single(sharedOrder.GetProperty("items").EnumerateArray());
+        Assert.False(sharedOrder.GetProperty("canEditDraft").GetBoolean());
+        Assert.True(!sharedOrder.TryGetProperty("notes", out var hiddenNotes) || hiddenNotes.ValueKind == JsonValueKind.Null);
+
+        var transition = new { requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32() };
+        await fixture.InDb(async db =>
+        {
+            (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001")).Status = EntityStatus.Locked;
+            await db.SaveChangesAsync();
+        });
+        await Post(fixture.Staff, orderRoute + "/submit-draft", transition, HttpStatusCode.Conflict);
+        await fixture.InDb(async db =>
+        {
+            (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001")).Status = EntityStatus.Active;
+            await db.SaveChangesAsync();
+        });
+        await Post(fixture.Staff, orderRoute + "/submit-draft", transition, HttpStatusCode.NoContent);
+        order = await fixture.Staff.GetFromJsonAsync<JsonElement>(orderRoute);
+        var scopedOrders = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(Orders);
+        Assert.Single(Assert.Single(scopedOrders.GetProperty("items").EnumerateArray()).GetProperty("items").EnumerateArray());
+        scopedOrders = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(Orders + "?deviceCode=TB-ROLE-003");
+        Assert.Empty(scopedOrders.GetProperty("items").EnumerateArray());
+        Assert.Equal(2, (await fixture.Manager.GetFromJsonAsync<JsonElement>(orderRoute)).GetProperty("items").GetArrayLength());
+        var slip = await Post(fixture.Staff, Exports, new
+        {
+            requestId = Guid.NewGuid(), serviceOrderCode = code, facilityCode = "NCC-REPAIR", itemNos = new[] { 2 }
+        }, HttpStatusCode.Created);
+        var slipCode = slip.GetProperty("displayCode").GetString();
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ForeignStaff.GetAsync(Exports + "/" + slipCode)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ForeignStaff.GetAsync(Exports + "/" + slipCode + "/history")).StatusCode);
+        var scopedExports = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(Exports + "?serviceOrderCode=" + code);
+        Assert.Empty(scopedExports.GetProperty("items").EnumerateArray());
+
+        const string returnEndpoint = "/api/v1/export-return-slips";
+        var returned = await Post(fixture.Staff, returnEndpoint, new
+        {
+            requestId = Guid.NewGuid(), exportSlipCode = slipCode, handoverPersonName = "Technician", receivedByAccountCode = "TK_STAFF",
+            receivedAt = new DateTimeOffset(2026, 10, 21, 12, 0, 0, TimeSpan.Zero),
+            items = new[] { new { itemNo = 2, conditionAtReturn = "Good" } }
+        }, HttpStatusCode.Created);
+        var returnRoute = returnEndpoint + "/" + returned.GetProperty("displayCode").GetString();
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ForeignStaff.GetAsync(returnRoute)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.ForeignStaff.GetAsync(returnRoute + "/history")).StatusCode);
+        var scopedReturns = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(returnEndpoint + "?exportSlipCode=" + slipCode);
+        Assert.Empty(scopedReturns.GetProperty("items").EnumerateArray());
+
+        order = await fixture.Staff.GetFromJsonAsync<JsonElement>(orderRoute);
         var forbidden = new
         {
             requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32(),

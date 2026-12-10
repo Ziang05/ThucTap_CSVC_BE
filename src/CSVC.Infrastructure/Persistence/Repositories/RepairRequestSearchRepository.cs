@@ -60,6 +60,7 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
                         && (member.AccountCode.Contains(assignee) || member.FullName.ToUpper().Contains(assignee)))))
             let deviceCount = requestLines.Count(line => line.RequestId == request.Id)
             let assignedCount = requestLines.Count(line => line.RequestId == request.Id && line.SessionId != null)
+            let unassignedCount = request.ClosedAt == null ? requestLines.Count(line => line.RequestId == request.Id && line.SessionId == null && !line.Stopped) : 0
             let resultCount = requestLines.Count(line => line.RequestId == request.Id
                 && attempts.Where(attempt => attempt.LineId == line.Id).OrderByDescending(attempt => attempt.Number)
                     .Select(attempt => (attempt.Status == ServiceWorkflowStatus.Completed || attempt.Status == ServiceWorkflowStatus.InProgress)
@@ -71,7 +72,7 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
             select new
             {
                 request.Code, request.Title, DepartmentCode = department.Code, DepartmentName = department.Name,
-                request.CreatedAt, DeviceCount = deviceCount, AssignedCount = assignedCount, ResultCount = resultCount,
+                request.CreatedAt, DeviceCount = deviceCount, AssignedCount = assignedCount, UnassignedCount = unassignedCount, ResultCount = resultCount,
                 Status = request.ClosedAt != null ? hasStoppedLines ? RepairRequestListStatus.ClosedEarly : RepairRequestListStatus.Closed
                     : assignedCount == 0 ? RepairRequestListStatus.AwaitingAssignment
                     : deviceCount > 0 && resultCount == deviceCount ? RepairRequestListStatus.ReadyToClose
@@ -81,6 +82,7 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
         if (query.Status is { } status) requests = requests.Where(row => row.Status == status);
         requests = query.Assignment switch
         {
+            RepairRequestAssignmentFilter.NeedsAssignment => requests.Where(row => row.UnassignedCount > 0),
             RepairRequestAssignmentFilter.Unassigned => requests.Where(row => row.AssignedCount == 0),
             RepairRequestAssignmentFilter.Partial => requests.Where(row => row.AssignedCount > 0 && row.AssignedCount < row.DeviceCount),
             RepairRequestAssignmentFilter.FullyAssigned => requests.Where(row => row.DeviceCount > 0 && row.AssignedCount == row.DeviceCount),
@@ -105,7 +107,7 @@ public sealed class RepairRequestSearchRepository(CsvcDbContext context) : IRepa
         };
         var items = await sorted.ThenBy(row => row.Code).Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
             .Select(row => new RepairRequestListRow(row.Code, row.Title, row.DepartmentCode, row.DepartmentName,
-                row.CreatedAt, row.Status, row.DeviceCount, row.AssignedCount, row.ResultCount))
+                row.CreatedAt, row.Status, row.DeviceCount, row.AssignedCount, row.ResultCount, row.UnassignedCount))
             .ToListAsync(ct);
         return new(items, count, query.Page, query.PageSize);
     }

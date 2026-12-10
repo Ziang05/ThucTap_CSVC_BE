@@ -64,7 +64,8 @@ public sealed partial class ServiceOrderService
             var actor = await RequireActorAsync(null, token);
             Validate(request);
             var order = await LoadAsync(code, true, token);
-            if (order.CreatedByAccountId != actor) throw Forbidden();
+            var assigned = order.RepairRequestAttempts.Count > 0;
+            if (!assigned && order.CreatedByAccountId != actor) throw Forbidden();
             var input = new CreateServiceOrderRequest
             {
                 RequestId = request.RequestId, OrderType = order.OrderType, Items = request.Items, Notes = request.Notes
@@ -87,10 +88,35 @@ public sealed partial class ServiceOrderService
             RequireVersion(order.Version, request.Version);
             var beforeEdit = new { version = order.Version, requestHash };
 
-            orders.RemoveDraftItems(order);
-            // Flush the deletes before reusing item numbers and device keys within this transaction.
-            await unitOfWork.CommitAsync(token);
-            await PopulateItemsAsync(order, input.Items, linkOpenByDefault: true, token);
+            if (assigned)
+            {
+                if (input.Items.Count != order.Items.Count)
+                    throw Validation("Giữ nguyên các thiết bị đã liên kết với task.");
+                foreach (var item in order.Items)
+                {
+                    var updated = input.Items.SingleOrDefault(candidate => candidate.DamageSessionId == item.DamageSessionId
+                        && Code(candidate.DeviceCode) == item.DeviceCodeSnapshot);
+                    if (updated is null) throw Validation("Giữ nguyên các thiết bị đã liên kết với task.");
+                    item.ExecutionMethod = updated.ExecutionMethod;
+                    item.WorkDescription = Clean(updated.WorkDescription);
+                    item.Notes = Clean(updated.Notes);
+                    var report = Clean(updated.DamageReportCode) is not { } reportCode ? null :
+                        await damageReports.FirstOrDefaultTrackedAsync(r => r.ReportCode == Code(reportCode) && r.DeviceId == item.DeviceId, token)
+                        ?? throw Validation("Báo hỏng phải thuộc thiết bị đã chọn.");
+                    await ResolveDamageSessionLockedAsync(item.DeviceId, report?.Id, updated, true, token);
+                    item.RepairDetail ??= new();
+                    item.RepairDetail.DamageReportId = report?.Id;
+                    item.RepairDetail.DamageReport = report;
+                    item.Version++;
+                }
+            }
+            else
+            {
+                orders.RemoveDraftItems(order);
+                // Flush deletes before reusing item numbers and device keys within this transaction.
+                await unitOfWork.CommitAsync(token);
+                await PopulateItemsAsync(order, input.Items, linkOpenByDefault: true, token);
+            }
             order.Notes = Clean(request.Notes);
             order.Version++;
             await AuditAsync(order, request.RequestId, actor, "DRAFT_SAVED", beforeEdit, null, null, token);
@@ -104,10 +130,16 @@ public sealed partial class ServiceOrderService
             Validate(request);
             RequireRequest(request.RequestId);
             var order = await LoadAsync(code, true, token);
-            if (order.CreatedByAccountId != actor) throw Forbidden();
-            if (await history.ExistsAsync(h => h.ServiceOrderId == order.Id && h.RequestId == request.RequestId
-                && h.ActionCode == "DRAFT_SUBMITTED", token))
+            var assigned = order.RepairRequestAttempts.Count > 0;
+            if (!assigned && order.CreatedByAccountId != actor) throw Forbidden();
+            var action = assigned ? "ASSIGNED_REPAIR_STARTED" : "DRAFT_SUBMITTED";
+            var prior = await history.FirstOrDefaultAsync(h => h.ServiceOrderId == order.Id && h.RequestId == request.RequestId
+                && h.ActionCode == action, token);
+            if (prior is not null)
+            {
+                if (prior.ActorAccountId != actor) throw IdempotencyConflict();
                 return true;
+            }
             RequireStatus(order.Status, ServiceWorkflowStatus.Created);
             RequireVersion(order.Version, request.Version);
 
@@ -124,12 +156,27 @@ public sealed partial class ServiceOrderService
                 if (item.DamageSessionId is { } sessionId)
                 {
                     await RequireOpenDamageSessionAsync(device.Id, sessionId, token);
-                    await RequireUnassignedRepairSessionAsync(sessionId, token);
+                    if (!assigned) await RequireUnassignedRepairSessionAsync(sessionId, token);
                     if (await damageSessions.HasActiveRepairAsync(sessionId, token))
                         throw Conflict("DAMAGE_SESSION_ACTIVE_REPAIR", "An active repair already covers this damage session.");
                 }
             }
 
+            if (assigned)
+            {
+                var approvers = order.Items.Select(item => item.DamageSession?.RepairAssignedByAccountId).Distinct().ToArray();
+                if (approvers.Length != 1 || approvers[0] is not { } approver)
+                    throw Conflict("REPAIR_TASK_ASSIGNMENT_CHANGED", "Phân công đã thay đổi. Kiểm tra lại các task trước khi bắt đầu.");
+                var now = clock.GetUtcNow();
+                // Advance through the existing database transition inside this transaction.
+                // The intermediate status stays invisible to callers.
+                order.Status = ServiceWorkflowStatus.PendingApproval;
+                order.IsPrivate = false;
+                await unitOfWork.CommitAsync(token);
+                AuthorizeAssignedRepair(order, approver, request.RequestId, now);
+                await BeginExecutionAsync(order, request.RequestId, actor, approver, now, token, ServiceWorkflowStatus.Created);
+                return true;
+            }
             order.Status = ServiceWorkflowStatus.PendingApproval;
             order.IsPrivate = false;
             order.Version++;

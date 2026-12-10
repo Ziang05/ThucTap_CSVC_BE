@@ -47,9 +47,19 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
     public Task<ServiceOrder?> GetByExportCodeAsync(string code, bool tracked, CancellationToken ct)
         => Aggregate(tracked).SingleOrDefaultAsync(x => x.ExportSlips.Any(e => e.DisplayCode == code), ct);
 
-    public async Task<PagedResult<ServiceOrder>> ListAsync(ServiceOrderListQuery query, Guid viewerId, CancellationToken ct)
+    private IQueryable<Guid> VisibleItemIds(Guid? repairViewer)
+        => _context.ServiceOrderItems.Where(item => repairViewer == null
+            || !_context.Set<CSVC.Core.RepairRequests.RepairRequestAttempt>().Any(attempt => attempt.OrderId == item.ServiceOrderId)
+            || _context.Set<CSVC.Core.RepairRequests.RepairRequestAttempt>().Any(attempt =>
+                attempt.OrderId == item.ServiceOrderId && attempt.DamageSessionId == item.DamageSessionId
+                && item.DamageSession!.RepairAssignees.Any(member => member.AccountId == repairViewer)))
+            .Select(item => item.Id);
+
+    public async Task<PagedResult<ServiceOrder>> ListAsync(ServiceOrderListQuery query, Guid viewerId, Guid? repairViewer, CancellationToken ct)
     {
-        var source = Aggregate(false).Where(x => !x.IsPrivate || x.CreatedByAccountId == viewerId);
+        var visibleItemIds = VisibleItemIds(repairViewer);
+        var source = Aggregate(false).Where(x => !x.IsPrivate || x.CreatedByAccountId == viewerId || x.RepairRequestAttempts.Any());
+        if (repairViewer.HasValue) source = source.Where(x => x.Items.Any(i => visibleItemIds.Contains(i.Id)));
         if (query.OrderType is { } type) source = source.Where(x => x.OrderType == type);
         if (query.Status is { } status) source = source.Where(x => x.Status == status);
         if (!string.IsNullOrWhiteSpace(query.Search))
@@ -68,7 +78,8 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
         var itemStatus = query.ItemStatus;
         if (deviceCode is not null || damageReportCode is not null || executionMethod is not null || itemStatus is not null)
             source = source.Where(x => x.Items.Any(i =>
-                (deviceCode == null || i.DeviceCodeSnapshot == deviceCode)
+                visibleItemIds.Contains(i.Id)
+                && (deviceCode == null || i.DeviceCodeSnapshot == deviceCode)
                 && (executionMethod == null || i.ExecutionMethod == executionMethod)
                 && (itemStatus == null || i.ExecutionStatus == itemStatus)
                 && (damageReportCode == null || i.RepairDetail != null && i.RepairDetail.DamageReport != null
@@ -79,9 +90,11 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
         return new(items, total, query.Page, query.PageSize);
     }
 
-    public async Task<PagedResult<ExportSlip>> ListExportsAsync(ExportSlipListQuery query, CancellationToken ct)
+    public async Task<PagedResult<ExportSlip>> ListExportsAsync(ExportSlipListQuery query, Guid? repairViewer, CancellationToken ct)
     {
+        var visibleItemIds = VisibleItemIds(repairViewer);
         var source = _context.ExportSlips.AsNoTracking().AsQueryable();
+        if (repairViewer.HasValue) source = source.Where(x => x.Items.Any(i => visibleItemIds.Contains(i.ServiceOrderItemId)));
         if (query.Status is { } status) source = source.Where(x => x.Status == status);
         if (!string.IsNullOrWhiteSpace(query.ServiceOrderCode))
         {
@@ -106,7 +119,8 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
         var itemResult = query.ItemResult;
         if (deviceCode is not null || itemResult is not null)
             source = source.Where(x => x.Items.Any(i =>
-                (deviceCode == null || i.DeviceCodeSnapshot == deviceCode)
+                visibleItemIds.Contains(i.ServiceOrderItemId)
+                && (deviceCode == null || i.DeviceCodeSnapshot == deviceCode)
                 && (itemResult == null || i.Result == itemResult)));
         var total = await source.CountAsync(ct);
         var items = await source.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.DisplayCode)
@@ -125,9 +139,15 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
         => _context.Set<ExportReturnSlip>().AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.DisplayCode == code, ct);
     public Task<ExportReturnSlip?> GetReturnByRequestAsync(Guid requestId, CancellationToken ct)
         => _context.Set<ExportReturnSlip>().AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.CreateRequestId == requestId, ct);
-    public async Task<PagedResult<ExportReturnSlip>> ListReturnsAsync(ExportReturnListQuery query, CancellationToken ct)
+    public async Task<PagedResult<ExportReturnSlip>> ListReturnsAsync(ExportReturnListQuery query, Guid? repairViewer, CancellationToken ct)
     {
         var source = _context.Set<ExportReturnSlip>().AsNoTracking().Include(x => x.Items).AsQueryable();
+        if (repairViewer.HasValue)
+        {
+            var visibleItems = VisibleItemIds(repairViewer);
+            source = source.Where(x => x.Items.Any(i => _context.ExportSlipItems.Any(e =>
+                e.Id == i.ExportSlipItemId && visibleItems.Contains(e.ServiceOrderItemId))));
+        }
         if (!string.IsNullOrWhiteSpace(query.ExportSlipCode))
         {
             var code = query.ExportSlipCode.Trim().ToUpperInvariant();
@@ -138,9 +158,12 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
             .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToListAsync(ct);
         return new(items, total, query.Page, query.PageSize);
     }
-    public async Task<PagedResult<ServiceHistoryDto>> ReturnHistoryAsync(Guid returnId, ServiceHistoryQuery query, CancellationToken ct)
+    public async Task<PagedResult<ServiceHistoryDto>> ReturnHistoryAsync(Guid returnId, ServiceHistoryQuery query, Guid[]? visibleItemIds, CancellationToken ct)
     {
         var source = _context.Set<ExportReturnHistory>().AsNoTracking().Where(x => x.ReturnSlipId == returnId);
+        if (visibleItemIds is not null)
+            source = source.Where(x => _context.Set<ExportReturnSlipItem>().Any(ri => ri.Id == x.ReturnSlipItemId
+                && _context.ExportSlipItems.Any(ei => ei.Id == ri.ExportSlipItemId && visibleItemIds.Contains(ei.ServiceOrderItemId))));
         var total = await source.CountAsync(ct);
         var items = await source.OrderBy(x => x.OccurredAt).ThenBy(x => x.Id)
             .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
@@ -155,9 +178,11 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
         return new(items, total, query.Page, query.PageSize);
     }
 
-    public async Task<PagedResult<ServiceHistoryDto>> HistoryAsync(Guid orderId, ServiceHistoryQuery query, CancellationToken ct)
+    public async Task<PagedResult<ServiceHistoryDto>> HistoryAsync(Guid orderId, ServiceHistoryQuery query, Guid[]? visibleItemIds, CancellationToken ct)
     {
         var source = _context.ServiceOrderHistories.AsNoTracking().Where(x => x.ServiceOrderId == orderId);
+        if (visibleItemIds is not null)
+            source = source.Where(x => x.ServiceOrderItemId.HasValue && visibleItemIds.Contains(x.ServiceOrderItemId.Value));
         var total = await source.CountAsync(ct);
         var items = await source.OrderBy(x => x.OccurredAt).ThenBy(x => x.Id)
             .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
@@ -169,9 +194,12 @@ public sealed class ServiceOrderRepository(CsvcDbContext context) : GenericRepos
         return new(items, total, query.Page, query.PageSize);
     }
 
-    public async Task<PagedResult<ServiceHistoryDto>> ExportHistoryAsync(Guid slipId, ServiceHistoryQuery query, CancellationToken ct)
+    public async Task<PagedResult<ServiceHistoryDto>> ExportHistoryAsync(Guid slipId, ServiceHistoryQuery query, Guid[]? visibleItemIds, CancellationToken ct)
     {
         var source = _context.ExportHistories.AsNoTracking().Where(x => x.ExportSlipId == slipId);
+        if (visibleItemIds is not null)
+            source = source.Where(x => _context.ExportSlipItems.Any(i => i.Id == x.ExportSlipItemId
+                && visibleItemIds.Contains(i.ServiceOrderItemId)));
         var total = await source.CountAsync(ct);
         var items = await source.OrderBy(x => x.OccurredAt).ThenBy(x => x.Id)
             .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize)
