@@ -37,6 +37,7 @@ public sealed class MaintenanceScheduleService(IUnitOfWork unitOfWork, IInventor
                 throw Conflict("MAINTENANCE_SCHEDULE_ALREADY_CONFIGURED", "The initial maintenance date is already set.");
             return ToDto(schedule, source, await repository.FirstDueOnAsync(device.Id, ct));
         }
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         await unitOfWork.DeviceOperationHolds.RequireUnheldForDisposalAsync([device.Id], ct);
         if (source?.MaintenanceIntervalMonths is not { } months)
             throw Validation("The device category has no effective maintenance interval.");
@@ -84,7 +85,8 @@ public sealed class MaintenanceScheduleService(IUnitOfWork unitOfWork, IInventor
     private async Task AdvanceLockedAsync(Device device, DateOnly today, CancellationToken ct)
     {
         var schedule = await schedules.GetByIdAsync(device.Id, ct);
-        if (schedule is null || (await unitOfWork.DeviceOperationHolds.FindDisposalHoldsAsync([device.Id], ct)).Count > 0) return;
+        if (schedule is null || device.DisposedAt.HasValue
+            || (await unitOfWork.DeviceOperationHolds.FindDisposalHoldsAsync([device.Id], ct)).Count > 0) return;
         var latest = await repository.LatestTrackedAsync(device.Id, ct);
         if (latest is null || latest.Status == MaintenancePeriodStatus.Scheduled && latest.DueOn > today) return;
         await AdvanceAsync(schedule, latest, await SourceAsync(device.CategoryId, ct), today, ct);

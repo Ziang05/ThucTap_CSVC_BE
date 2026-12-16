@@ -36,6 +36,7 @@ public sealed partial class DamageReportService
             {
                 await inventoryTransaction.LockDevicesAsync([report.DeviceId], token);
                 var device = await uow.Devices.GetByIdAsync(report.DeviceId, token) ?? throw Missing();
+                DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
                 if (device.Condition == DeviceCondition.Missing)
                     throw Conflict("REPORT_DEVICE_MISSING", "A missing device cannot enter the damage workflow.");
                 session = await damageSessions.FindOpenAsync(device.Id, token);

@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
 using System.Text;
@@ -130,6 +131,7 @@ public sealed partial class InventoryService(IEquipmentInventoryRepository repo,
             foreach (var item in revision.Items)
             {
                 var device = await uow.Devices.FirstOrDefaultAsync(x => x.Id == item.DeviceId, token) ?? throw Missing();
+                DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
                 if (device.DepartmentId != slip.DepartmentId || device.DeviceCode != item.DeviceCodeSnapshot || device.Name != item.DeviceNameSnapshot
                     || device.SerialNumber != item.SerialSnapshot || device.Quantity != item.QuantitySnapshot || device.AreaId != item.AreaIdSnapshot
                     || await AreaPathAsync(device.AreaId, token) != item.AreaPathSnapshot)
@@ -193,7 +195,7 @@ public sealed partial class InventoryService(IEquipmentInventoryRepository repo,
         DateTimeOffset? end, List<Guid>? deviceIds, List<Guid> accountIds, string? reason, Actor actor, CancellationToken ct)
     {
         if (start <= clock.GetUtcNow() || end is { } finish && finish <= start) throw Invalid("INVALID_SCHEDULE", "Use a future start and an end later than the start.");
-        deviceIds ??= (await uow.Devices.FindAsync(x => x.DepartmentId == slip.DepartmentId, ct)).Select(x => x.Id).ToList();
+        deviceIds ??= (await uow.Devices.FindAsync(x => x.DepartmentId == slip.DepartmentId && x.DisposedAt == null, ct)).Select(x => x.Id).ToList();
         Ids(deviceIds, 2000); Ids(accountIds, 100);
         await transaction.LockDevicesAsync(deviceIds, ct);
         var revision = new InventoryPlanRevision { SlipId = slip.Id, RevisionNo = number, PlannedStartAt = start.ToUniversalTime(),
@@ -201,6 +203,7 @@ public sealed partial class InventoryService(IEquipmentInventoryRepository repo,
         foreach (var id in deviceIds.Order())
         {
             var device = await uow.Devices.FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw Missing();
+            DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
             if (device.DepartmentId != slip.DepartmentId) throw Invalid("DEVICE_DEPARTMENT_MISMATCH", "Every device must belong to the selected department.");
             revision.Items.Add(new() { RevisionId = revision.Id, DeviceId = device.Id, DeviceCodeSnapshot = device.DeviceCode,
                 DeviceNameSnapshot = device.Name, SerialSnapshot = device.SerialNumber, QuantitySnapshot = device.Quantity,

@@ -161,9 +161,12 @@ public sealed class RepairRequestService(
                 throw Invalid("Provide a title and a description for each device.");
             var codes = input.Lines.Select(x => BusinessCode.Normalize(x.DeviceCode) ?? "").ToArray();
             if (codes.Distinct().Count() != codes.Length) throw Invalid("Each device can appear only once.");
-            var devices = (await uow.Devices.FindAsync(x => codes.Contains(x.DeviceCode) && x.DepartmentId == actor.DepartmentId
-                && x.Quantity == 1 && x.Status == EntityStatus.Active, token)).ToDictionary(x => x.DeviceCode);
-            if (devices.Count != codes.Length) throw Invalid("Select received, active devices in your department.");
+            var devices = (await uow.Devices.FindAsync(x => codes.Contains(x.DeviceCode) && x.DepartmentId == actor.DepartmentId,
+                token)).ToDictionary(x => x.DeviceCode);
+            foreach (var device in devices.Values)
+                DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
+            if (devices.Count != codes.Length || devices.Values.Any(x => x.Quantity != 1 || x.Status != EntityStatus.Active))
+                throw Invalid("Select received, active devices in your department.");
             var previous = await requests.GetByIdAsync(input.RequestId, token);
             if (previous is not null)
             {
@@ -218,6 +221,7 @@ public sealed class RepairRequestService(
             foreach (var line in selected)
             {
                 var device = await uow.Devices.GetByIdAsync(line.DeviceId, token) ?? throw Missing();
+                DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
                 var openSession = await damageSessions.FindOpenAsync(line.DeviceId, token);
                 var session = openSession ?? new DeviceDamageSession
                 {

@@ -198,7 +198,11 @@ public sealed partial class DamageReportService(IUnitOfWork uow, IDamageReportTr
             if (type is { } incident && incident != report.IncidentType)
             {
                 if (incident == DamageReportIncidentType.Damage && !changed.Contains("device"))
+                {
                     await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync([report.DeviceId], token);
+                    var device = await uow.Devices.GetByIdAsync(report.DeviceId, token) ?? throw Missing();
+                    DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
+                }
                 report.IncidentType = incident;
                 changed.Add("incidentType");
             }
@@ -292,6 +296,7 @@ public sealed partial class DamageReportService(IUnitOfWork uow, IDamageReportTr
     private async Task<Device> DeviceAsync(string code, Actor actor, CancellationToken ct)
     {
         var device = await uow.Devices.FirstOrDefaultAsync(x => x.DeviceCode == code && (actor.Scope == null || x.DepartmentId == actor.DepartmentId), ct) ?? throw Missing();
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         // Damage report writers share the account and inventory transaction locks.
         await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync([device.Id], ct);
         return device;

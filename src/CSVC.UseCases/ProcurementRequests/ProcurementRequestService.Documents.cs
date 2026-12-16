@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.Core.Common;
 using CSVC.Core.Devices;
 using CSVC.Core.Materials;
@@ -76,6 +77,7 @@ public sealed partial class ProcurementRequestService
                     foreach (var deviceCode in codes)
                     {
                         var device = await uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode == deviceCode, ct) ?? throw Invalid("Selected equipment no longer exists.");
+                        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
                         var category = await uow.DeviceCategories.GetByIdAsync(device.CategoryId, ct);
                         if (device.DepartmentId != await equipment.RequireConfiguredAsync(ct) || device.Quantity != 1 || device.Condition != DeviceCondition.Good || device.UseState != DeviceUseState.InStorage)
                             throw Conflict("SOURCE_STOCK_CHANGED", "Some selected equipment is no longer usable in QTTB storage.");

@@ -1,3 +1,4 @@
+using CSVC.Core.DeviceDisposals;
 using CSVC.Core.DeviceLoans;
 using CSVC.Core.ServiceOrders;
 using CSVC.Core.DeviceReceipts;
@@ -60,7 +61,7 @@ public sealed partial class DeviceRepository(CsvcDbContext context) : GenericRep
                HasParent = device.ParentDeviceId != null,
                CategoryId = device.CategoryId, CategoryCode = category.DisplayCode, CategoryName = category.Name,
                DepartmentCode = department.Code, DepartmentName = department.Name, AreaCode = area == null ? null : area.Code,
-               Condition = device.Condition, Quantity = device.Quantity, UseState = device.UseState,
+               Condition = device.Condition, Quantity = device.Quantity, UseState = device.UseState, DisposedAt = device.DisposedAt,
                ResponsibleAccountCode = account == null ? null : account.AccountCode,
                ResponsibleFullName = profile == null ? null : profile.FullName,
                ManufacturerCode = manufacturer == null ? null : manufacturer.DisplayCode,
@@ -149,6 +150,8 @@ public sealed partial class DeviceRepository(CsvcDbContext context) : GenericRep
     public async Task<PagedResult<DeviceReadModel>> ListAsync(DeviceListQuery query, Guid? departmentScope, CancellationToken ct = default)
     {
         var source = ReadModels();
+        if (query.EligibleFor.HasValue || (!query.IncludeDisposed && query.Availability != DeviceAvailability.Disposed))
+            source = source.Where(x => x.DisposedAt == null);
         if (query.UseState is { } useState) source = source.Where(x => x.UseState == useState);
         if (query.EligibleFor is { } workflow)
         {
@@ -180,9 +183,12 @@ public sealed partial class DeviceRepository(CsvcDbContext context) : GenericRep
         if (query.Condition is { } condition) source = source.Where(x => x.Condition == condition);
         if (!string.IsNullOrWhiteSpace(query.DepartmentCode)) source = source.Where(x => x.DepartmentCode.ToLower() == query.DepartmentCode.Trim().ToLower());
         if (!string.IsNullOrWhiteSpace(query.AreaCode)) source = source.Where(x => x.AreaCode != null && x.AreaCode.ToLower() == query.AreaCode.Trim().ToLower());
-        if (query.Availability is { } availability)
-            source = availability switch
+        if (query.Availability is { } availability && availability != DeviceAvailability.Disposed)
+            source = source.Where(x => x.DisposedAt == null);
+        if (query.Availability is { } filter)
+            source = filter switch
             {
+                DeviceAvailability.Disposed => source.Where(x => x.DisposedAt != null),
                 DeviceAvailability.Available => source.Where(x => !x.HasHold && x.Quantity == 1),
                 DeviceAvailability.NotReceived => source.Where(x => !x.HasHold && x.Quantity == 0),
                 DeviceAvailability.Reserved => source.Where(x => x.HasHold && !x.IsOnLoan && x.HoldKind != DeviceOperationKind.Transfer),
@@ -259,24 +265,33 @@ public sealed partial class DeviceRepository(CsvcDbContext context) : GenericRep
         var subtree = AreaTreeQueries.SubtreeIds(_context, areaId);
         return await _context.Devices.CountAsync(x => x.AreaId != null && subtree.Contains(x.AreaId.Value), ct);
     }
+
+    public Task<Dictionary<Guid, string>> DisposalCodesAsync(Guid[] deviceIds, DisposalVisibility visibility, CancellationToken ct)
+        => (from item in _context.DeviceDisposalItems
+            join disposal in _context.DeviceDisposals on item.DisposalId equals disposal.Id
+            where deviceIds.Contains(item.DeviceId) && item.ResultStatus == DeviceDisposalResultStatus.Disposed
+                && (visibility.All || disposal.CreatedByAccountId == visibility.CreatorId)
+            select new { item.DeviceId, disposal.DisposalCode })
+            .ToDictionaryAsync(x => x.DeviceId, x => x.DisposalCode, ct);
+
 }
 public sealed class DeviceIdentityRepository(CsvcDbContext context) : GenericRepository<DeviceIdentity>(context), IDeviceIdentityRepository { }
 public sealed class DeviceHistoryRepository(CsvcDbContext context) : GenericRepository<DeviceHistory>(context), IDeviceHistoryRepository
 {
     public async Task<PagedResult<DeviceHistoryReadModel>> ListForDeviceAsync(Guid deviceId, DeviceHistoryQuery query, CancellationToken ct = default)
     {
-        return await PageTimelineAsync(deviceId, query, ct);
+        return await PageTimelineAsync(deviceId, query, default, ct);
     }
 
-    public Task<PagedResult<DeviceHistoryReadModel>> ListTimelineForDeviceAsync(Guid deviceId, DeviceHistoryQuery query, CancellationToken ct = default)
-        => PageTimelineAsync(deviceId, query, ct);
+    public Task<PagedResult<DeviceHistoryReadModel>> ListTimelineForDeviceAsync(Guid deviceId, DeviceHistoryQuery query, CancellationToken ct = default, DisposalVisibility visibility = default)
+        => PageTimelineAsync(deviceId, query, visibility, ct);
 
-    public Task<PagedResult<DeviceHistoryReadModel>> ListGlobalTimelineAsync(DeviceHistoryQuery query, CancellationToken ct = default)
-        => PageTimelineAsync(null, query, ct);
+    public Task<PagedResult<DeviceHistoryReadModel>> ListGlobalTimelineAsync(DeviceHistoryQuery query, CancellationToken ct = default, DisposalVisibility visibility = default)
+        => PageTimelineAsync(null, query, visibility, ct);
 
-    private async Task<PagedResult<DeviceHistoryReadModel>> PageTimelineAsync(Guid? deviceId, DeviceHistoryQuery query, CancellationToken ct)
+    private async Task<PagedResult<DeviceHistoryReadModel>> PageTimelineAsync(Guid? deviceId, DeviceHistoryQuery query, DisposalVisibility visibility, CancellationToken ct)
     {
-        var source = TimelineSources(deviceId);
+        var source = TimelineSources(deviceId, visibility);
         if (!string.IsNullOrWhiteSpace(query.EventType)) source = source.Where(x => x.EventType == query.EventType.Trim().ToUpperInvariant());
         if (!string.IsNullOrWhiteSpace(query.DeviceCode)) source = source.Where(x => x.DeviceCode == query.DeviceCode.Trim().ToUpperInvariant());
         if (!string.IsNullOrWhiteSpace(query.DepartmentCode)) source = source.Where(x => x.DepartmentCode == query.DepartmentCode.Trim().ToUpperInvariant());
@@ -289,7 +304,7 @@ public sealed class DeviceHistoryRepository(CsvcDbContext context) : GenericRepo
         return new(items, total, query.Page, query.PageSize);
     }
 
-    private IQueryable<DeviceHistoryReadModel> TimelineSources(Guid? deviceId)
+    private IQueryable<DeviceHistoryReadModel> TimelineSources(Guid? deviceId, DisposalVisibility visibility)
     {
         var deviceEvents = from history in _context.DeviceHistories.AsNoTracking()
                            join device in _context.Devices.AsNoTracking() on history.DeviceId equals device.Id
@@ -358,7 +373,23 @@ public sealed class DeviceHistoryRepository(CsvcDbContext context) : GenericRepo
                                  ActorAccountCode = account == null ? null : account.AccountCode, ActorFullName = profile == null ? null : profile.FullName,
                                  ReasonCode = history.ReasonCode, ChangedFields = history.ChangedFields, BeforeData = history.BeforeData, AfterData = history.AfterData
                              };
-        return deviceEvents.Concat(receiptEvents).Concat(loanEvents).Concat(transferEvents);
+        var disposalEvents = from item in _context.DeviceDisposalItems.AsNoTracking()
+                             where item.ResultStatus == DeviceDisposalResultStatus.Disposed && (deviceId == null || item.DeviceId == deviceId)
+                             join disposal in _context.DeviceDisposals on item.DisposalId equals disposal.Id
+                             join history in _context.DeviceDisposalEvents on item.ResultEventId equals (Guid?)history.Id
+                             join account in _context.Accounts on history.ActorAccountId equals account.Id
+                             join profile in _context.UserProfiles on account.UserProfileId equals profile.Id
+                             let visible = visibility.All || disposal.CreatedByAccountId == visibility.CreatorId
+                             select new DeviceHistoryReadModel
+                             {
+                                 EventType = "DISPOSAL", ActionCode = "DEVICE_DISPOSED", Outcome = AuditOutcome.Success,
+                                 OccurredAt = history.OccurredAt, BusinessCode = visible ? disposal.DisposalCode : null,
+                                 DeviceCode = item.DeviceCodeSnapshot, DeviceName = item.DeviceNameSnapshot, DepartmentCode = item.DepartmentCodeSnapshot,
+                                 ActorAccountCode = visible ? account.AccountCode : null, ActorFullName = visible ? profile.FullName : null,
+                                 ReasonCode = null, ChangedFields = null,
+                                 BeforeData = visible ? history.BeforeData : null, AfterData = visible ? history.AfterData : null
+                             };
+        return deviceEvents.Concat(receiptEvents).Concat(loanEvents).Concat(transferEvents).Concat(disposalEvents);
     }
 }
 public sealed class DeviceReceiptRepository(CsvcDbContext context) : GenericRepository<DeviceReceipt>(context), IDeviceReceiptRepository

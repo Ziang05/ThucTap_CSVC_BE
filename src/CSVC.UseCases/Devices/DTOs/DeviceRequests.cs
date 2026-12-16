@@ -73,6 +73,7 @@ public enum DeviceCategoryScope { Exact, Subtree }
 
 public sealed class DeviceListQuery
 {
+    public bool IncludeDisposed { get; init; }
     public bool IncludeMaintenanceDue { get; init; }
     [EnumDataType(typeof(DeviceUseState))] public DeviceUseState? UseState { get; init; }
     [EnumDataType(typeof(DeviceWorkflowEligibility))] public DeviceWorkflowEligibility? EligibleFor { get; init; }
@@ -94,7 +95,7 @@ public sealed class DeviceListQuery
 
 public sealed class DeviceHistoryQuery
 {
-    [RegularExpression("(?i)^(DEVICE|RECEIPT|LOAN|TRANSFER)$")] public string? EventType { get; init; }
+    [RegularExpression("(?i)^(DEVICE|RECEIPT|LOAN|TRANSFER|DISPOSAL)$")] public string? EventType { get; init; }
     [StringLength(32)] public string? DeviceCode { get; init; }
     [StringLength(32)] public string? DepartmentCode { get; init; }
     [StringLength(32)] public string? ActorAccountCode { get; init; }

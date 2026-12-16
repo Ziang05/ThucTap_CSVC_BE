@@ -26,6 +26,7 @@ public interface IDeviceRepository : IRepository<Device>
     Task<DeviceReadModel?> GetByBarcodeAsync(string barcode, Guid? departmentScope, CancellationToken cancellationToken = default);
     Task<ILookup<Guid, DeviceReservationDto>> ListReservationsAsync(Guid[] deviceIds, Guid? departmentScope,
         Guid accountId, bool canViewServiceOrders, bool canViewAllDisposals, CancellationToken cancellationToken = default);
+    Task<Dictionary<Guid, string>> DisposalCodesAsync(Guid[] deviceIds, DisposalVisibility visibility, CancellationToken ct);
     Task<int> CountByCategoryAsync(Guid categoryId, CancellationToken cancellationToken = default);
     Task<int> CountByManufacturerAsync(Guid manufacturerId, CancellationToken cancellationToken = default);
     Task<int> CountByAreaAsync(Guid areaId, bool includeDescendants, CancellationToken cancellationToken = default);
@@ -37,8 +38,8 @@ public interface IDeviceIdentityRepository : IRepository<DeviceIdentity> { }
 public interface IDeviceHistoryRepository : IRepository<DeviceHistory>
 {
     Task<PagedResult<DeviceHistoryReadModel>> ListForDeviceAsync(Guid deviceId, DeviceHistoryQuery query, CancellationToken cancellationToken = default);
-    Task<PagedResult<DeviceHistoryReadModel>> ListTimelineForDeviceAsync(Guid deviceId, DeviceHistoryQuery query, CancellationToken cancellationToken = default);
-    Task<PagedResult<DeviceHistoryReadModel>> ListGlobalTimelineAsync(DeviceHistoryQuery query, CancellationToken cancellationToken = default);
+    Task<PagedResult<DeviceHistoryReadModel>> ListTimelineForDeviceAsync(Guid deviceId, DeviceHistoryQuery query, CancellationToken cancellationToken = default, DisposalVisibility visibility = default);
+    Task<PagedResult<DeviceHistoryReadModel>> ListGlobalTimelineAsync(DeviceHistoryQuery query, CancellationToken cancellationToken = default, DisposalVisibility visibility = default);
 }
 public interface IDeviceOperationHoldRepository
 {

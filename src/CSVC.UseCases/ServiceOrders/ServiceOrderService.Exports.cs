@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -229,6 +230,7 @@ public sealed partial class ServiceOrderService
     {
         if (item.ExecutionMethod != ExecutionMethod.External || item.ExecutionStatus != ServiceItemStatus.InProgress) throw InvalidTransition();
         var device = await unitOfWork.Devices.GetByIdAsync(item.DeviceId, ct) ?? throw Missing("DEVICE_NOT_FOUND");
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         if (device.Quantity != 1 || device.Condition == DeviceCondition.Missing)
             throw Conflict("DEVICE_NOT_EXPORTABLE", "Device must be received and not missing.");
         if (await unitOfWork.DeviceOperationHolds.ExistsForDeviceAsync(item.DeviceId, ct)) throw Busy();

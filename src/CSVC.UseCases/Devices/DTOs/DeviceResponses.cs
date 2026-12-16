@@ -19,6 +19,8 @@ public sealed record DeviceDto(
     public string? BorrowerDepartmentCode { get; init; }
     public string? BorrowerDepartmentName { get; init; }
     public DateTimeOffset? LoanDueAt { get; init; }
+    public DateTimeOffset? DisposedAt { get; init; }
+    public string? DisposalCode { get; init; }
     public IReadOnlyList<DeviceReservationDto> Reservations { get; init; } = [];
 }
 
@@ -51,6 +53,6 @@ public sealed record DeviceHistoryDto(
     string ActionCode, string Outcome, DateTimeOffset OccurredAt, string? ActorAccountCode,
     string? ActorFullName, string? ReasonCode, string? ChangedFields, string? BeforeData, string? AfterData,
     string EventType = "DEVICE", string? BusinessCode = null, string? DeviceCode = null, string? DeviceName = null,
-    string? DepartmentCode = null);
+    string? DepartmentCode = null, string? DocumentPath = null);
 
 public sealed record DeviceHistoryPage(PagedResult<DeviceHistoryDto> Result);

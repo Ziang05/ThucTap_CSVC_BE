@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.UseCases.ProcurementRequests;
 using CSVC.Core.ProcurementRequests;
 using System.ComponentModel.DataAnnotations;
@@ -353,6 +354,7 @@ public sealed class DeviceReceiptService(
 
     private static void RequireReceivable(Device device, Guid? departmentId)
     {
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         if (device.Quantity != 0) throw Conflict("DEVICE_ALREADY_RECEIVED", "The device has already been received.");
         if (departmentId is { } expectedDepartment && device.DepartmentId != expectedDepartment)
             throw Conflict("DEVICE_RECEIPT_DEPARTMENT_MISMATCH", "The device must belong to the receipt department.");

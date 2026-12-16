@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.UseCases.ProcurementRequests;
 using CSVC.Core.ProcurementRequests;
 using System.ComponentModel.DataAnnotations;
@@ -382,6 +383,7 @@ public sealed partial class ServiceOrderService(
 
     private async Task ValidateDeviceAsync(Device device, ServiceOrderType type, CancellationToken ct)
     {
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         if (type == ServiceOrderType.Repair && device.Status != EntityStatus.Active)
             throw Conflict("DEVICE_LOCKED", "Thiết bị đã bị khóa và không thể lập hoặc bắt đầu phiếu sửa chữa.");
         if (device.Quantity != 1) throw Conflict("DEVICE_NOT_RECEIVED", "The device has not been received yet.");

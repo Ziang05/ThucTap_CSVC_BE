@@ -48,9 +48,10 @@ public sealed partial class DeviceService(
             ? await maintenanceRepository.ListOpenDueDatesAsync(page.Items.Select(device => device.Id).ToArray(), maintenance.Today, ct)
             : null;
         var holds = await ListReservationsAsync(page.Items, actor, ct);
+        var disposalCodes = await DisposalCodesAsync(page.Items, actor, ct);
         var items = page.Items.Select(device =>
         {
-            var dto = ToDto(device, actor.RoleCode != RoleCodes.DepartmentStaff) with { Reservations = holds[device.Id].ToArray() };
+            var dto = ToDto(device, actor.RoleCode != RoleCodes.DepartmentStaff) with { Reservations = holds[device.Id].ToArray(), DisposalCode = disposalCodes.GetValueOrDefault(device.Id) };
             return dueDates is not null && dueDates.TryGetValue(device.Id, out var dueOn)
                 ? dto with { MaintenanceDueOn = dueOn }
                 : dto;
@@ -64,7 +65,8 @@ public sealed partial class DeviceService(
         var result = await unitOfWork.Devices.GetByCodeAsync(ValidateDeviceCode(Uri.UnescapeDataString(deviceCode)), actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct)
             ?? throw Missing();
         var holds = await ListReservationsAsync([result], actor, ct);
-        return ToDto(result, true) with { Reservations = holds[result.Id].ToArray() };
+        var disposalCodes = await DisposalCodesAsync([result], actor, ct);
+        return ToDto(result, true) with { Reservations = holds[result.Id].ToArray(), DisposalCode = disposalCodes.GetValueOrDefault(result.Id) };
     }
 
     public async Task<IReadOnlyList<DeviceReservationDto>> GetReservationsAsync(string deviceCode, CancellationToken ct)
@@ -80,6 +82,18 @@ public sealed partial class DeviceService(
             actor.AccountId, await CanViewMaintenanceOrdersAsync(actor, ct), actor.RoleCode == RoleCodes.EquipmentManager, ct);
     }
 
+    private async Task<DisposalVisibility> DisposalVisibilityAsync(Actor actor, CancellationToken ct)
+        => await CanViewMaintenanceOrdersAsync(actor, ct)
+            ? new(actor.AccountId, actor.RoleCode == RoleCodes.EquipmentManager) : default;
+
+    private async Task<Dictionary<Guid, string>> DisposalCodesAsync(IEnumerable<DeviceReadModel> devices, Actor actor, CancellationToken ct)
+    {
+        var ids = devices.Where(x => x.DisposedAt.HasValue).Select(x => x.Id).ToArray();
+        if (ids.Length == 0) return [];
+        var visibility = await DisposalVisibilityAsync(actor, ct);
+        return visibility.CreatorId.HasValue ? await unitOfWork.Devices.DisposalCodesAsync(ids, visibility, ct) : [];
+    }
+
     public async Task<DeviceDto> GetByBarcodeAsync(string barcode, CancellationToken ct)
     {
         var actor = await RequireActorAsync(false, ct);
@@ -88,7 +102,8 @@ public sealed partial class DeviceService(
         var result = await unitOfWork.Devices.GetByBarcodeAsync(value, actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct)
             ?? throw Missing();
         var holds = await ListReservationsAsync([result], actor, ct);
-        return ToDto(result, true) with { Reservations = holds[result.Id].ToArray() };
+        var disposalCodes = await DisposalCodesAsync([result], actor, ct);
+        return ToDto(result, true) with { Reservations = holds[result.Id].ToArray(), DisposalCode = disposalCodes.GetValueOrDefault(result.Id) };
     }
 
     public async Task<DeviceDto> CreateAsync(CreateDeviceRequest request, CancellationToken ct)
@@ -145,6 +160,7 @@ public sealed partial class DeviceService(
             Validate(request);
             var key = ValidateDeviceCode(Uri.UnescapeDataString(deviceCode));
             var device = await unitOfWork.Devices.FirstOrDefaultTrackedAsync(x => x.DeviceCode == key, token) ?? throw Missing();
+            DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
             if (await unitOfWork.DeviceOperationHolds.IsProcurementReservedAsync(device.Id, token))
                 throw Conflict("DEVICE_BUSY", "The device is reserved for a purchase task and can only be allocated to its requesting department.");
             var currentCategory = (await unitOfWork.DeviceCategories.GetByIdAsync(device.CategoryId, token))!;
@@ -215,6 +231,7 @@ public sealed partial class DeviceService(
             foreach (var item in request.Items)
             {
                 var stockDevice = await unitOfWork.Devices.FirstOrDefaultAsync(d => d.DeviceCode == NormalizeCode(item.DeviceCode), token) ?? throw Missing();
+                DeviceLifecycle.RequireNotDisposed(stockDevice.DisposedAt);
                 await procurement.PrepareStockAllocationAsync(request.SourceRequestCode, item.SourceLineCode, stockDevice,
                     await equipment.RequireConfiguredAsync(token), actor.AccountId, token);
                 await PutIntoUseCoreAsync(actor, item.DeviceCode, item, token, batch: true);
@@ -249,6 +266,7 @@ public sealed partial class DeviceService(
             var code = ValidateDeviceCode(deviceCode);
             var device = await unitOfWork.Devices.FirstOrDefaultTrackedAsync(x => x.DeviceCode == code, ct) ?? throw Missing();
             await transaction.LockDevicesAsync([device.Id], ct);
+            DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
             if (device.DepartmentId != equipmentId || device.UseState != DeviceUseState.InStorage || device.Quantity != 1
                 || device.Condition != DeviceCondition.Good)
                 throw Conflict("DEVICE_NOT_IN_EQUIPMENT_STORAGE", "Select a received, usable device currently held in equipment storage.");
@@ -290,7 +308,7 @@ public sealed partial class DeviceService(
         Validate(query);
         var device = await unitOfWork.Devices.GetByCodeAsync(ValidateDeviceCode(deviceCode), actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null, ct)
             ?? throw Missing();
-        var page = await unitOfWork.DeviceHistories.ListTimelineForDeviceAsync(device.Id, query, ct);
+        var page = await unitOfWork.DeviceHistories.ListTimelineForDeviceAsync(device.Id, query, ct, await DisposalVisibilityAsync(actor, ct));
         return new(page.Items.Select(x => ToHistoryDto(x, actor.RoleCode != RoleCodes.DepartmentStaff)).ToArray(),
             page.TotalCount, page.Page, page.PageSize);
     }
@@ -300,14 +318,34 @@ public sealed partial class DeviceService(
         var actor = await RequireActorAsync(true, ct);
         Validate(query);
         if (query.FromDate > query.ToDate) throw Validation("fromDate cannot be later than toDate.");
-        var page = await unitOfWork.DeviceHistories.ListGlobalTimelineAsync(query, ct);
+        var page = await unitOfWork.DeviceHistories.ListGlobalTimelineAsync(query, ct, await DisposalVisibilityAsync(actor, ct));
         return new(page.Items.Select(x => ToHistoryDto(x, true)).ToArray(), page.TotalCount, page.Page, page.PageSize);
     }
 
     private static DeviceHistoryDto ToHistoryDto(DeviceHistoryReadModel x, bool includeAudit)
         => new(x.ActionCode, x.Outcome.ToString(), x.OccurredAt, x.ActorAccountCode, x.ActorFullName, x.ReasonCode,
-            includeAudit ? x.ChangedFields : null, includeAudit ? x.BeforeData : null, includeAudit ? x.AfterData : null,
-            x.EventType, x.BusinessCode, x.DeviceCode, x.DeviceName, x.DepartmentCode);
+            includeAudit ? x.ChangedFields : null,
+            includeAudit ? TimelineData(x, x.BeforeData) : null, includeAudit ? TimelineData(x, x.AfterData) : null,
+            x.EventType, x.BusinessCode, x.DeviceCode, x.DeviceName, x.DepartmentCode,
+            x.EventType == "DISPOSAL" && x.BusinessCode is { } code ? $"/device-disposals?code={Uri.EscapeDataString(code)}" : null);
+
+    private static string? TimelineData(DeviceHistoryReadModel item, string? payload)
+    {
+        if (item.EventType != "DISPOSAL" || payload is null) return payload;
+        using var audit = JsonDocument.Parse(payload);
+        var data = audit.RootElement;
+        if (!data.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return null;
+        foreach (var entry in items.EnumerateArray())
+        {
+            if (entry.TryGetProperty("deviceCode", out var code) && code.GetString() == item.DeviceCode)
+                return JsonSerializer.Serialize(new
+                {
+                    decisionReference = data.TryGetProperty("decisionReference", out var decision) ? decision.GetString() : null,
+                    item = entry
+                });
+        }
+        return null;
+    }
 
     private async Task<Actor> RequireActorAsync(bool management, CancellationToken ct)
     {
@@ -349,10 +387,11 @@ public sealed partial class DeviceService(
             x.AreaCode, x.Condition, Availability(x), x.ResponsibleAccountCode, x.ResponsibleFullName,
             x.ManufacturerCode, x.ManufacturerName, x.Model, x.SerialNumber, x.PurchaseDate, x.PaidInvoiceCode,
             x.PurchasePrice, x.WarrantyExpiryDate, x.Notes, VersionOf(x), x.ParentDeviceCode, x.ParentDeviceName, x.IsComponent, x.Quantity)
-        { UseState = x.UseState, ActiveLoanCode = x.ActiveLoanCode, BorrowerDepartmentCode = x.BorrowerDepartmentCode,
+        { DisposedAt = x.DisposedAt, UseState = x.UseState, ActiveLoanCode = x.ActiveLoanCode, BorrowerDepartmentCode = x.BorrowerDepartmentCode,
           BorrowerDepartmentName = x.BorrowerDepartmentName, LoanDueAt = x.LoanDueAt };
 
-    private static DeviceAvailability Availability(DeviceReadModel x) => !x.HasHold ? x.Quantity == 0 ? DeviceAvailability.NotReceived : DeviceAvailability.Available
+    private static DeviceAvailability Availability(DeviceReadModel x) => x.DisposedAt.HasValue ? DeviceAvailability.Disposed
+        : !x.HasHold ? x.Quantity == 0 ? DeviceAvailability.NotReceived : DeviceAvailability.Available
         : x.IsOnLoan ? DeviceAvailability.OnLoan
         : x.HoldKind == DeviceOperationKind.Transfer ? DeviceAvailability.TransferPending : DeviceAvailability.Reserved;
 

@@ -133,7 +133,7 @@ public sealed class EquipmentInventoryRepository(CsvcDbContext db) : IEquipmentI
             .Select(x => new InventoryPolicyHistoryDto(x.PreviousDays, x.NewDays, x.ChangedByAccountId, x.ChangedAt, x.Reason)), page, size, ct);
     public Task<PagedResult<InventoryDeviceOption>> DeviceOptionsAsync(Guid departmentId, string? search, int page, int size, CancellationToken ct)
     {
-        var query = db.Devices.AsNoTracking().Where(d => d.DepartmentId == departmentId);
+        var query = db.Devices.AsNoTracking().Where(d => d.DepartmentId == departmentId && d.DisposedAt == null);
         if (!string.IsNullOrEmpty(search))
             query = query.Where(d => d.DeviceCode.ToLower().Contains(search) || d.Name.ToLower().Contains(search)
                 || (d.SerialNumber != null && d.SerialNumber.ToLower().Contains(search)));

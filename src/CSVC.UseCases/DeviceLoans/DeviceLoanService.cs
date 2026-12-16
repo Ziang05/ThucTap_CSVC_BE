@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.UseCases.DamageReports;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
@@ -269,6 +270,7 @@ public sealed partial class DeviceLoanService(
 
     private static void ValidateDeviceAvailable(Device device)
     {
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         if (device.Quantity != 1) throw Conflict("DEVICE_NOT_RECEIVED", "The device has not been received yet.");
         if (device.Condition != DeviceCondition.Good) throw Conflict("DEVICE_NOT_AVAILABLE", "A damaged or missing device cannot be loaned.");
     }

@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.Core.Accounts;
 using CSVC.Core.Common;
 using CSVC.Core.Devices;
@@ -60,6 +61,7 @@ public sealed partial class ProcurementRequestService
                     foreach (var deviceCode in plan.DeviceCodes.Select(BusinessCode.Normalize))
                     {
                         var device = devices.Single(d => d.DeviceCode == deviceCode);
+                        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
                         var category = await uow.DeviceCategories.GetByIdAsync(device.CategoryId, token);
                         if (receivedCodes.Contains(device.DeviceCode) || device.DepartmentId != departmentId || device.Quantity != 1
                             || device.UseState != DeviceUseState.InStorage || device.Condition != DeviceCondition.Good

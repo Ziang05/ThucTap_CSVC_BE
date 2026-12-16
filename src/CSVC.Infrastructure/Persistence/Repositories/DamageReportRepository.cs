@@ -68,7 +68,7 @@ public sealed class DamageReportRepository(CsvcDbContext db) : GenericRepository
     }
     public async Task<PagedResult<ReportDeviceOptionDto>> DevicesAsync(int page, int size, string? search, Guid? scope, CancellationToken ct)
     {
-        var q = _context.Devices.AsNoTracking().Where(x => scope == null || x.DepartmentId == scope);
+        var q = _context.Devices.AsNoTracking().Where(x => x.DisposedAt == null && (scope == null || x.DepartmentId == scope));
         if (!string.IsNullOrWhiteSpace(search)) q = q.Where(x => x.DeviceCode.Contains(search) || x.Name.Contains(search));
         var count = await q.CountAsync(ct);
         var items = await q.OrderBy(x => x.DeviceCode).Skip((page - 1) * size).Take(size)

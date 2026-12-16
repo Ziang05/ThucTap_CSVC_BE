@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using CSVC.Core.Devices;
+using CSVC.Core.DamageReports;
+using CSVC.Core.Suppliers;
 using Microsoft.EntityFrameworkCore;
 
 namespace CSVC.API.Tests;
@@ -163,6 +165,157 @@ public sealed class DeviceDisposalApiTests
                 new { requestId = Guid.NewGuid(), reason = "Hết thời gian sử dụng", deviceCodes = codes }), HttpStatusCode.Created);
             return Root + "/" + result.GetProperty("disposalCode").GetString();
         }
+    }
+
+    [PostgreSqlFact]
+    public async Task Approval_and_results_preserve_holds_until_processed_and_publish_scoped_lifecycle()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
+        const string changed = "TB-ROLE-002";
+        const string disposed = "TB-ROLE-001";
+        const string deviceRoot = "/api/v1/devices";
+        string barcode = "";
+        await f.InDb(async db =>
+        {
+            var device = await db.Devices.SingleAsync(x => x.DeviceCode == disposed);
+            barcode = device.Barcode;
+            device.Condition = DeviceCondition.Damaged;
+            var account = await db.Accounts.SingleAsync(x => x.AccountCode == "TK_MANAGER");
+            db.Add(new DeviceDamageSession { DeviceId = device.Id, OpenedAt = f.Host.Clock.GetUtcNow(), OpenedByAccountId = account.Id });
+            db.Add(new Supplier { DisplayCode = "TL_SUPPLIER", Name = "Disposal test" });
+            await db.SaveChangesAsync();
+        });
+        var draft = await Read(await f.Staff.PostAsJsonAsync(Root, new
+        {
+            requestId = Guid.NewGuid(), reason = "Không còn nhu cầu", deviceCodes = new[] { disposed, changed }
+        }), HttpStatusCode.Created);
+        var code = draft.GetProperty("disposalCode").GetString();
+        var route = Root + "/" + code;
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", new { requestId = Guid.NewGuid(), version = 1 }),
+            HttpStatusCode.NoContent);
+
+        var approval = new { requestId = Guid.NewGuid(), version = 2, decisionReference = "  QD-07  ", notes = " Duyệt đủ hai dòng " };
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/approve", approval), HttpStatusCode.Forbidden, "DISPOSAL_FORBIDDEN");
+        await f.InDb(async db =>
+        {
+            (await db.Devices.SingleAsync(x => x.DeviceCode == changed)).Condition = DeviceCondition.Damaged;
+            await db.SaveChangesAsync();
+        });
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", approval), HttpStatusCode.Conflict, "DISPOSAL_DEVICE_CHANGED");
+        await f.InDb(async db =>
+        {
+            (await db.Devices.SingleAsync(x => x.DeviceCode == changed)).Condition = DeviceCondition.Good;
+            await db.SaveChangesAsync();
+        });
+
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", approval), HttpStatusCode.NoContent);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve", approval), HttpStatusCode.NoContent);
+        var approved = await Read(await f.Staff.GetAsync(route));
+        Assert.Equal("QD-07", approved.GetProperty("decisionReference").GetString());
+        Assert.Equal("Approved", approved.GetProperty("status").GetString());
+        Assert.Equal(3, approved.GetProperty("version").GetInt32());
+        Assert.Equal(2, approved.GetProperty("pendingCount").GetInt32());
+        var approvalHistory = await Read(await f.Manager.GetAsync(route + "/history"));
+        Assert.Equal("Duyệt đủ hai dòng", approvalHistory.GetProperty("items")[0].GetProperty("afterData").GetProperty("notes").GetString());
+        foreach (var deviceCode in new[] { disposed, changed })
+        {
+            var device = await Read(await f.Staff.GetAsync($"{deviceRoot}/{deviceCode}"));
+            Assert.Equal(1, device.GetProperty("quantity").GetInt32());
+            Assert.Equal(JsonValueKind.Null, device.GetProperty("disposedAt").ValueKind);
+            Assert.Equal("AwaitingDisposal", device.GetProperty("reservations")[0].GetProperty("state").GetString());
+        }
+
+        Guid equipmentDepartmentId = default;
+        await f.InDb(async db => equipmentDepartmentId = (await db.Devices.SingleAsync(x => x.DeviceCode == disposed)).DepartmentId);
+        var inventoryPicker = $"/api/v1/inventory-slips/options/devices?departmentId={equipmentDepartmentId}&search={disposed}";
+        Assert.Equal(1, (await Read(await f.Staff.GetAsync(inventoryPicker))).GetProperty("totalCount").GetInt32());
+        var now = f.Host.Clock.GetUtcNow();
+        var first = new { deviceCode = disposed, resultStatus = "Disposed", performedAt = now, evidenceReference = "BB-07" };
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/results", new
+        {
+            requestId = Guid.NewGuid(), version = 3, items = new[] { first, first with { deviceCode = changed, performedAt = now.AddMinutes(1) } }
+        }), HttpStatusCode.BadRequest, "DISPOSAL_RESULT_INVALID");
+        var before = await Read(await f.Staff.GetAsync(route));
+        Assert.Equal(3, before.GetProperty("version").GetInt32());
+        Assert.Equal(2, before.GetProperty("pendingCount").GetInt32());
+
+        await f.InDb(async db =>
+        {
+            var hold = await db.DeviceOperationHolds.SingleAsync(x => x.DeviceCode == changed);
+            hold.OperationKind = DeviceOperationKind.Loan;
+            hold.OperationId = Guid.NewGuid();
+            await db.SaveChangesAsync();
+        });
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/results", new
+        {
+            requestId = Guid.NewGuid(), version = 3, items = new[] { first, first with { deviceCode = changed } }
+        }), HttpStatusCode.Conflict, "DISPOSAL_HOLD_LOST");
+        Assert.Equal(1, (await Read(await f.Staff.GetAsync($"{deviceRoot}/{disposed}"))).GetProperty("quantity").GetInt32());
+
+        var results = new { requestId = Guid.NewGuid(), version = 3, items = new[] { first } };
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/results", results), HttpStatusCode.NoContent);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/results", results), HttpStatusCode.NoContent);
+        var partial = await Read(await f.Staff.GetAsync(route));
+        Assert.Equal("PartiallyProcessed", partial.GetProperty("status").GetString());
+        Assert.Equal(1, partial.GetProperty("pendingCount").GetInt32());
+        Assert.Equal(1, partial.GetProperty("disposedCount").GetInt32());
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/results", results with { requestId = Guid.NewGuid(), version = 4 }),
+            HttpStatusCode.Conflict, "DISPOSAL_RESULT_ALREADY_RECORDED");
+
+        var active = await Read(await f.Manager.GetAsync($"{deviceRoot}?search={disposed}"));
+        Assert.Empty(active.GetProperty("items").EnumerateArray());
+        var archived = await Read(await f.Manager.GetAsync($"{deviceRoot}?search={disposed}&availability=Disposed"));
+        Assert.Equal(1, archived.GetProperty("totalCount").GetInt32());
+        var found = await Read(await f.Staff.GetAsync($"{deviceRoot}/by-barcode/{barcode}"));
+        Assert.Equal(code, found.GetProperty("disposalCode").GetString());
+        Assert.Equal("Disposed", found.GetProperty("availability").GetString());
+        Assert.Equal(0, found.GetProperty("quantity").GetInt32());
+        Assert.Equal("Damaged", found.GetProperty("condition").GetString());
+        Assert.Equal("Unspecified", found.GetProperty("useState").GetString());
+        Assert.Empty(found.GetProperty("reservations").EnumerateArray());
+
+        var timeline = await Read(await f.Manager.GetAsync($"/api/v1/history/devices?eventType=DISPOSAL&deviceCode={disposed}"));
+        var entry = Assert.Single(timeline.GetProperty("items").EnumerateArray());
+        Assert.Equal("DEVICE_DISPOSED", entry.GetProperty("actionCode").GetString());
+        Assert.EndsWith(code, entry.GetProperty("documentPath").GetString());
+        Assert.Contains("BB-07", entry.GetProperty("afterData").GetString());
+        var hidden = await Read(await f.ForeignStaff.GetAsync($"{deviceRoot}/{disposed}/history?eventType=DISPOSAL"));
+        var hiddenEntry = Assert.Single(hidden.GetProperty("items").EnumerateArray());
+        foreach (var field in new[] { "businessCode", "documentPath", "actorAccountCode", "actorFullName", "beforeData", "afterData" })
+            Assert.Equal(JsonValueKind.Null, hiddenEntry.GetProperty(field).ValueKind);
+
+        foreach (var line in new object[] { new { existingDeviceCode = disposed }, new { deviceCode = disposed, name = "Máy nhập lại", categoryCode = "CAT_ROLE" } })
+            await Expect(await f.Staff.PostAsJsonAsync("/api/v1/device-receipts", new
+            {
+                supplierCode = "TL_SUPPLIER", requestingDepartmentCode = "PB_TARGET",
+                deliveryDate = "2026-10-21", deliveryBatch = "1", items = new[] { line }
+            }), HttpStatusCode.Conflict, "DEVICE_DISPOSED");
+        var unreceived = await Read(await f.Staff.GetAsync($"{deviceRoot}?availability=NotReceived&search={disposed}"));
+        Assert.Empty(unreceived.GetProperty("items").EnumerateArray());
+        Assert.Equal(0, (await Read(await f.Staff.GetAsync(inventoryPicker))).GetProperty("totalCount").GetInt32());
+        Assert.Empty((await Read(await f.Manager.GetAsync($"/api/v1/repair-requests/devices?search={disposed}"))).EnumerateArray());
+        await Expect(await f.Manager.PostAsJsonAsync("/api/v1/repair-requests", new
+        {
+            requestId = Guid.NewGuid(), title = "Yêu cầu sửa", lines = new[] { new { deviceCode = disposed, description = "Kiểm tra" } }
+        }), HttpStatusCode.Conflict, "DEVICE_DISPOSED");
+
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/results", new
+        {
+            requestId = Guid.NewGuid(), version = 4, items = new[] { new { deviceCode = changed, resultStatus = "NotPerformed", reason = "Bàn giao hoãn" } }
+        }), HttpStatusCode.NoContent);
+        var completed = await Read(await f.Staff.GetAsync(route));
+        Assert.Equal("Completed", completed.GetProperty("status").GetString());
+        Assert.Equal(1, completed.GetProperty("notPerformedCount").GetInt32());
+        await f.InDb(async db =>
+        {
+            var session = await db.Set<DeviceDamageSession>().SingleAsync();
+            Assert.NotNull(session.ClosedAt);
+            Assert.Equal(2, session.Version);
+            Assert.NotNull(session.ClosedByAccountId);
+            var hold = await db.DeviceOperationHolds.SingleAsync();
+            Assert.Equal(DeviceOperationKind.Loan, hold.OperationKind);
+            Assert.Equal(1, (await db.Devices.SingleAsync(x => x.DeviceCode == changed)).Quantity);
+        });
     }
 
     private static async Task<JsonElement> Read(HttpResponseMessage response, HttpStatusCode status = HttpStatusCode.OK)

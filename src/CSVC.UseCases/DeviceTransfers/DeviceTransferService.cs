@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.UseCases.DamageReports;
 using CSVC.UseCases.ProcurementRequests;
 using CSVC.Core.ProcurementRequests;
@@ -450,6 +451,7 @@ public sealed partial class DeviceTransferService(
 
     private static void ValidateTransferDevice(Device device, Guid sourceDepartmentId, DeviceTransferType transferType)
     {
+        DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
         if (device.Quantity != 1) throw Conflict("DEVICE_NOT_RECEIVED", "The device has not been received yet.");
         if (device.DepartmentId != sourceDepartmentId) throw Conflict("DEVICE_NOT_IN_SOURCE_DEPARTMENT", "Every device must still belong to the source department.");
         if (device.Condition != DeviceCondition.Good && !(transferType == DeviceTransferType.Recovery && device.Condition == DeviceCondition.Damaged))
