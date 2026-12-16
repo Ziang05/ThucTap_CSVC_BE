@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using System.Text.Json;
 using CSVC.Core.Common;
 using CSVC.Core.DamageReports;
@@ -29,6 +30,7 @@ public sealed partial class DamageReportService
                 throw Conflict("REPORT_ALREADY_VERIFIED", "The report has already been verified.");
 
             var now = Max(clock.GetUtcNow(), Max(report.ReportedAt, report.Reception?.ReceivedAt ?? report.ReportedAt));
+            await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync([report.DeviceId], token);
             DeviceDamageSession? session = null;
             if (request.Outcome == DamageVerificationStatus.ConfirmedDamaged)
             {

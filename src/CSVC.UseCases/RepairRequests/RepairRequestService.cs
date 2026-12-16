@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using CSVC.Core.Accounts;
 using CSVC.Core.Common;
 using CSVC.Core.DamageReports;
@@ -69,7 +70,9 @@ public sealed class RepairRequestService(
         var devices = await uow.Devices.FindAsync(x => x.DepartmentId == actor.DepartmentId
             && x.Quantity == 1 && x.Status == EntityStatus.Active
             && (x.DeviceCode.Contains(term) || x.Name.ToUpper().Contains(term)), ct);
-        return devices.OrderBy(x => x.DeviceCode).Take(100).Select(x => new RepairOption(x.DeviceCode, x.Name)).ToArray();
+        var held = await uow.DeviceOperationHolds.FindDisposalHoldsAsync(devices.Select(x => x.Id).ToArray(), ct);
+        return devices.Where(x => !held.Contains(x.Id)).OrderBy(x => x.DeviceCode).Take(100)
+            .Select(x => new RepairOption(x.DeviceCode, x.Name)).ToArray();
     }
 
     public async Task<IReadOnlyList<RepairOption>> AssigneesAsync(CancellationToken ct)
@@ -172,6 +175,7 @@ public sealed class RepairRequestService(
                     throw Conflict("The request identifier was already used.");
                 return previous.Code;
             }
+            await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync(devices.Values.Select(x => x.Id).ToArray(), token);
             var request = new RepairRequest
             {
                 Id = input.RequestId, Code = $"YCSC-{input.RequestId:N}".ToUpperInvariant(), Title = title,
@@ -207,7 +211,9 @@ public sealed class RepairRequestService(
             var selected = await lines.FindAsync(x => x.RequestId == request.Id && input.LineIds.Contains(x.Id), token);
             if (selected.Count != input.LineIds.Count) throw Invalid("Select distinct lines on this request.");
             if (selected.Any(x => x.Stopped)) throw Conflict("Task đã dừng xử lý.");
-            await transaction.LockDevicesAsync(selected.Select(x => x.DeviceId), token);
+            var deviceIds = selected.Select(x => x.DeviceId).ToArray();
+            await transaction.LockDevicesAsync(deviceIds, token);
+            await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync(deviceIds, token);
             var now = clock.GetUtcNow();
             foreach (var line in selected)
             {

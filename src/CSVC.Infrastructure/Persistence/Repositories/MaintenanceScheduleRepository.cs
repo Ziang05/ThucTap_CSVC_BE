@@ -23,7 +23,8 @@ public sealed class MaintenanceScheduleRepository(CsvcDbContext context) : IMain
 
     public async Task<IReadOnlyList<Guid>> DevicesToAdvanceAsync(DateOnly today, CancellationToken ct)
         => await Schedules.Where(schedule => !Periods.Any(period => period.DeviceId == schedule.DeviceId
-            && period.Status == MaintenancePeriodStatus.Scheduled && period.DueOn > today))
+            && period.Status == MaintenancePeriodStatus.Scheduled && period.DueOn > today)
+            && !context.DeviceOperationHolds.Any(h => h.DeviceId == schedule.DeviceId && h.OperationKind == DeviceOperationKind.Disposal))
             .OrderBy(schedule => schedule.DeviceId).Select(schedule => schedule.DeviceId).ToListAsync(ct);
 
     private IQueryable<DeviceMaintenancePeriod> OpenPeriods(DateOnly today)

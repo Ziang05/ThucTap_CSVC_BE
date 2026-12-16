@@ -1,4 +1,5 @@
 using CSVC.Core.DamageReports;
+using CSVC.Core.Devices;
 using CSVC.UseCases.Abstractions.Persistence;
 using CSVC.UseCases.Common;
 using CSVC.UseCases.DamageReports;
@@ -71,7 +72,8 @@ public sealed class DamageReportRepository(CsvcDbContext db) : GenericRepository
         if (!string.IsNullOrWhiteSpace(search)) q = q.Where(x => x.DeviceCode.Contains(search) || x.Name.Contains(search));
         var count = await q.CountAsync(ct);
         var items = await q.OrderBy(x => x.DeviceCode).Skip((page - 1) * size).Take(size)
-            .Select(x => new ReportDeviceOptionDto(x.DeviceCode, x.Name, !_context.Set<DamageReportPendingDevice>().Any(p => p.DeviceId == x.Id),
+            .Select(x => new ReportDeviceOptionDto(x.DeviceCode, x.Name, !_context.Set<DamageReportPendingDevice>().Any(p => p.DeviceId == x.Id)
+                && !_context.DeviceOperationHolds.Any(h => h.DeviceId == x.Id && h.OperationKind == DeviceOperationKind.Disposal),
                 _context.Departments.Where(department => department.Id == x.DepartmentId).Select(department => department.Name).FirstOrDefault()))
             .ToListAsync(ct);
         return new(items, count, page, size);

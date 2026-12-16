@@ -6,6 +6,11 @@ namespace CSVC.Infrastructure.Persistence.Repositories;
 
 public sealed class DeviceOperationHoldRepository(CsvcDbContext context) : IDeviceOperationHoldRepository
 {
+    public async Task<HashSet<Guid>> FindDisposalHoldsAsync(IReadOnlyCollection<Guid> deviceIds, CancellationToken ct)
+        => (await context.DeviceOperationHolds.AsNoTracking()
+            .Where(x => x.OperationKind == DeviceOperationKind.Disposal && x.DeviceId.HasValue && deviceIds.Contains(x.DeviceId.Value))
+            .Select(x => x.DeviceId!.Value).ToListAsync(ct)).ToHashSet();
+
     public Task<bool> IsProcurementReservedAsync(Guid deviceId, CancellationToken cancellationToken = default)
         => context.DeviceOperationHolds.AnyAsync(h => h.DeviceId == deviceId && h.OperationKind == DeviceOperationKind.Procurement, cancellationToken);
     public Task<bool> ExistsForDeviceAsync(Guid deviceId, CancellationToken cancellationToken = default)

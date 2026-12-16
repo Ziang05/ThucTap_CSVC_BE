@@ -25,7 +25,7 @@ public interface IDeviceRepository : IRepository<Device>
     Task<DeviceReadModel?> GetByCodeAsync(string deviceCode, Guid? departmentScope, CancellationToken cancellationToken = default);
     Task<DeviceReadModel?> GetByBarcodeAsync(string barcode, Guid? departmentScope, CancellationToken cancellationToken = default);
     Task<ILookup<Guid, DeviceReservationDto>> ListReservationsAsync(Guid[] deviceIds, Guid? departmentScope,
-        Guid accountId, bool canViewServiceOrders, CancellationToken cancellationToken = default);
+        Guid accountId, bool canViewServiceOrders, bool canViewAllDisposals, CancellationToken cancellationToken = default);
     Task<int> CountByCategoryAsync(Guid categoryId, CancellationToken cancellationToken = default);
     Task<int> CountByManufacturerAsync(Guid manufacturerId, CancellationToken cancellationToken = default);
     Task<int> CountByAreaAsync(Guid areaId, bool includeDescendants, CancellationToken cancellationToken = default);
@@ -42,6 +42,7 @@ public interface IDeviceHistoryRepository : IRepository<DeviceHistory>
 }
 public interface IDeviceOperationHoldRepository
 {
+    Task<HashSet<Guid>> FindDisposalHoldsAsync(IReadOnlyCollection<Guid> deviceIds, CancellationToken ct);
     Task<bool> IsProcurementReservedAsync(Guid deviceId, CancellationToken cancellationToken = default);
     Task<bool> ExistsForDeviceAsync(Guid deviceId, CancellationToken cancellationToken = default);
     Task<bool> IsOwnedByAsync(string deviceCode, DeviceOperationKind operationKind, Guid operationId, CancellationToken cancellationToken = default);

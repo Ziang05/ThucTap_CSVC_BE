@@ -18,7 +18,7 @@ public sealed partial class DeviceRepository
     }
 
     public async Task<ILookup<Guid, DeviceReservationDto>> ListReservationsAsync(Guid[] deviceIds, Guid? departmentScope,
-        Guid accountId, bool canViewServiceOrders, CancellationToken ct = default)
+        Guid accountId, bool canViewServiceOrders, bool canViewAllDisposals, CancellationToken ct = default)
     {
         var operations = await (from hold in _context.DeviceOperationHolds.AsNoTracking()
             where hold.DeviceId.HasValue && deviceIds.Contains(hold.DeviceId.Value)
@@ -34,25 +34,32 @@ public sealed partial class DeviceRepository
             join service in _context.ServiceOrders on new { hold.OperationId, hold.OperationKind }
                 equals new { OperationId = service.Id, OperationKind = DeviceOperationKind.ServiceOrder } into services
             from service in services.DefaultIfEmpty()
+            join disposal in _context.DeviceDisposals on new { hold.OperationId, hold.OperationKind }
+                equals new { OperationId = disposal.Id, OperationKind = DeviceOperationKind.Disposal } into disposals
+            from disposal in disposals.DefaultIfEmpty()
             select new ReservationRow(hold.DeviceId!.Value,
                 receipt != null ? DeviceReservationType.Receipt
                 : loan != null ? DeviceReservationType.Loan
                 : transfer != null ? transfer.TransferType == DeviceTransferType.Recovery ? DeviceReservationType.Recovery
                     : transfer.TransferType == DeviceTransferType.Allocation ? DeviceReservationType.Allocation : DeviceReservationType.Transfer
                 : service != null ? service.OrderType == ServiceOrderType.Maintenance ? DeviceReservationType.Maintenance : DeviceReservationType.Repair
+                : disposal != null ? DeviceReservationType.Disposal
                 : null,
                 receipt != null && departmentScope == null ? receipt.ReceiptCode
                 : loan != null && (departmentScope == null || loan.BorrowerDepartmentId == departmentScope || loan.LenderDepartmentId == departmentScope) ? loan.LoanCode
                 : transfer != null && (departmentScope == null || transfer.SourceDepartmentId == departmentScope
                     || transfer.TargetDepartmentId == departmentScope || transfer.CreatorAccountId == accountId) ? transfer.TransferCode
                 : service != null && canViewServiceOrders && (!service.IsPrivate || service.CreatedByAccountId == accountId) ? service.DisplayCode
+                : disposal != null && canViewServiceOrders && (canViewAllDisposals || disposal.CreatedByAccountId == accountId)
+                    ? disposal.DisposalCode
                 : null,
                 hold.HeldAt,
                 receipt != null ? "AwaitingReceipt"
                 : loan != null ? loan.Status == DeviceLoanStatus.PendingReturnConfirmation ? "AwaitingLoanReturn"
                     : loan.Status == DeviceLoanStatus.OnLoan ? "OnLoan" : "AwaitingHandover"
                 : transfer != null ? transfer.SourceHandoverConfirmedAt != null ? "AwaitingReceipt" : "AwaitingHandover"
-                : service != null ? "InProgress" : null,
+                : service != null ? "InProgress"
+                : disposal != null ? "PendingApproval" : null,
                 transfer != null && transfer.InitiationType == TransferInitiationType.SourceDepartment)).ToListAsync(ct);
 
         var serviceHolds = await (from hold in _context.Set<ServiceOrderDeviceHold>().AsNoTracking()

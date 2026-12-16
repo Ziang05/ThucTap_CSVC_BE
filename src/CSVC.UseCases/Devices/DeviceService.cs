@@ -77,7 +77,7 @@ public sealed partial class DeviceService(
         if (deviceIds.Length == 0) return Array.Empty<DeviceReservationDto>().ToLookup(_ => Guid.Empty);
         return await unitOfWork.Devices.ListReservationsAsync(deviceIds,
             actor.RoleCode == RoleCodes.DepartmentStaff ? actor.DepartmentId : null,
-            actor.AccountId, await CanViewMaintenanceOrdersAsync(actor, ct), ct);
+            actor.AccountId, await CanViewMaintenanceOrdersAsync(actor, ct), actor.RoleCode == RoleCodes.EquipmentManager, ct);
     }
 
     public async Task<DeviceDto> GetByBarcodeAsync(string barcode, CancellationToken ct)

@@ -1,3 +1,4 @@
+using CSVC.UseCases.Devices;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
 using System.Text;
@@ -194,7 +195,13 @@ public sealed partial class DamageReportService(IUnitOfWork uow, IDamageReportTr
                     changed.Add("device");
                 }
             }
-            if (type is { } incident && incident != report.IncidentType) { report.IncidentType = incident; changed.Add("incidentType"); }
+            if (type is { } incident && incident != report.IncidentType)
+            {
+                if (incident == DamageReportIncidentType.Damage && !changed.Contains("device"))
+                    await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync([report.DeviceId], token);
+                report.IncidentType = incident;
+                changed.Add("incidentType");
+            }
             if (description is not null && description != report.IncidentDescription) { report.IncidentDescription = description; changed.Add("incidentDescription"); }
             if (request.DetectedAt is { } detected)
             {
@@ -285,7 +292,8 @@ public sealed partial class DamageReportService(IUnitOfWork uow, IDamageReportTr
     private async Task<Device> DeviceAsync(string code, Actor actor, CancellationToken ct)
     {
         var device = await uow.Devices.FirstOrDefaultAsync(x => x.DeviceCode == code && (actor.Scope == null || x.DepartmentId == actor.DepartmentId), ct) ?? throw Missing();
-        // All incident types, including missing, are valid; condition/status are never changed here.
+        // Damage report writers share the account and inventory transaction locks.
+        await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync([device.Id], ct);
         return device;
     }
 

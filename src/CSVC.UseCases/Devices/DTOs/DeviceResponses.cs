@@ -22,7 +22,7 @@ public sealed record DeviceDto(
     public IReadOnlyList<DeviceReservationDto> Reservations { get; init; } = [];
 }
 
-public enum DeviceReservationType { Receipt, Loan, Transfer, Recovery, Allocation, Maintenance, Repair, Export }
+public enum DeviceReservationType { Receipt, Loan, Transfer, Recovery, Allocation, Maintenance, Repair, Export, Disposal }
 
 public sealed record DeviceReservationDto(DeviceReservationType? DocumentType, string? DocumentCode,
     string? DocumentPath, DateTimeOffset? HeldAt, string? State)
@@ -40,6 +40,7 @@ public sealed record DeviceReservationDto(DeviceReservationType? DocumentType, s
         DeviceReservationType.Maintenance => "/maintenance",
         DeviceReservationType.Repair => "/repairs",
         DeviceReservationType.Export => "/export-slips",
+        DeviceReservationType.Disposal => "/device-disposals",
         _ => throw new ArgumentOutOfRangeException(nameof(type))
     };
 }

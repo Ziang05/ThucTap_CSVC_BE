@@ -31,3 +31,13 @@ public sealed class DeviceReservationPolicy(IUnitOfWork uow, IRepository<Service
             throw new UseCaseException(FailureKind.Conflict, "DEVICE_BUSY", "The device is reserved or its reservation no longer belongs to this document.");
     }
 }
+
+public static class DisposalHoldProtection
+{
+    public static async Task RequireUnheldForDisposalAsync(this IDeviceOperationHoldRepository holds,
+        IReadOnlyCollection<Guid> deviceIds, CancellationToken ct)
+    {
+        if (deviceIds.Count > 0 && (await holds.FindDisposalHoldsAsync(deviceIds, ct)).Count > 0)
+            throw new UseCaseException(FailureKind.Conflict, "DEVICE_BUSY", "A selected device is reserved for disposal.");
+    }
+}
