@@ -34,7 +34,7 @@ public sealed class DeviceDisposalFoundationTests
         var managerAccess = Access(manager.Id, managerSession.Id);
         var writer = new DeviceDisposalWrite(transaction, repository, staffAccess,
             services.GetRequiredService<IBusinessCodeGenerator>(), fixture.Host.Clock);
-        var reader = new DeviceDisposalService(repository, staffAccess, fixture.Host.Clock);
+        var reader = new DeviceDisposalService(repository, staffAccess, fixture.Host.Clock, writer, transaction, uow, services.GetRequiredService<DeviceDisposalEligibility>());
 
         var stored = await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001");
         var busy = await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-002");
@@ -55,7 +55,7 @@ public sealed class DeviceDisposalFoundationTests
 
         var actor = await staffAccess.RequireAsync(default);
         var managerActor = await managerAccess.RequireAsync(default);
-        var managerReader = new DeviceDisposalService(repository, managerAccess, fixture.Host.Clock);
+        var managerReader = new DeviceDisposalService(repository, managerAccess, fixture.Host.Clock, writer, transaction, uow, services.GetRequiredService<DeviceDisposalEligibility>());
         var forbidden = await Assert.ThrowsAsync<UseCaseException>(() => managerReader.OptionsAsync(new(), default));
         Assert.Equal("DISPOSAL_FORBIDDEN", forbidden.Code);
         var options = await reader.OptionsAsync(new() { Search = "tb-role", PageSize = 1 }, default);

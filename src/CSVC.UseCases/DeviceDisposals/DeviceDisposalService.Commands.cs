@@ -1,0 +1,89 @@
+using CSVC.Core.DeviceDisposals;
+using CSVC.Core.Devices;
+using CSVC.UseCases.Exceptions;
+
+namespace CSVC.UseCases.DeviceDisposals;
+
+public sealed partial class DeviceDisposalService
+{
+    public async Task<DisposalDetail> CreateAsync(CreateDisposalRequest request, CancellationToken ct)
+    {
+        var code = await writer.CreateAsync(request, async (draft, _, input, token) =>
+            draft.ReplaceDraftItems(await LoadSnapshotsAsync(input.DeviceCodes, token)), ct);
+        return await DetailAsync(code, ct);
+    }
+
+    public Task SaveDraftAsync(string code, SaveDisposalDraftRequest request, CancellationToken ct) =>
+        writer.ChangeAsync(code, DisposalAction.SaveDraft, request, async (draft, _, input, _, at, token) =>
+        {
+            var snapshots = await LoadSnapshotsAsync(input.DeviceCodes, token);
+            var before = Snapshot(draft);
+            await repository.DeleteDraftItemsAsync(draft, token);
+            draft.ReplaceDraftItems(snapshots);
+            draft.SaveDraft(input.Reason, input.Notes, at);
+            return new DisposalAuditChange(before, Snapshot(draft));
+        }, ct);
+
+    public Task CancelAsync(string code, CancelDisposalRequest request, CancellationToken ct) =>
+        writer.ChangeAsync(code, DisposalAction.Cancel, request, (draft, _, input, _, at, _) =>
+        {
+            var before = DisposalAuditData.From(draft);
+            draft.Cancel(at);
+            return Task.FromResult(new DisposalAuditChange(before, DisposalAuditData.From(draft), input.Reason));
+        }, ct);
+
+    public Task SubmitAsync(string code, VersionedDisposalRequest request, CancellationToken ct) =>
+        writer.ChangeAsync(code, DisposalAction.SubmitDraft, request, async (draft, actor, _, _, at, token) =>
+        {
+            if (draft.Reason is null || draft.Items.Count == 0)
+                throw new UseCaseException(FailureKind.Validation, "DISPOSAL_DRAFT_INCOMPLETE",
+                    "A reason and at least one device are required before submission.");
+
+            var items = draft.Items.OrderBy(x => x.LineNo).ToArray();
+            await transaction.LockDevicesAsync(items.Select(x => x.DeviceId), token);
+            await eligibility.RequireAsync(items, actor.EquipmentDepartmentId, null, at, token);
+            var snapshots = await LoadSnapshotsAsync(items.Select(x => x.DeviceCodeSnapshot).ToArray(), token);
+            var before = Snapshot(draft);
+            foreach (var device in snapshots)
+            {
+                if (!await uow.DeviceOperationHolds.TryAcquireAsync(new DeviceOperationHold
+                {
+                    DeviceId = device.DeviceId,
+                    DeviceCode = device.DeviceCode,
+                    OperationKind = DeviceOperationKind.Disposal,
+                    OperationId = draft.Id,
+                    HeldAt = at
+                }, token))
+                    throw new UseCaseException(FailureKind.Conflict, "DEVICE_BUSY", $"Device {device.DeviceCode} is reserved.");
+            }
+            draft.Submit(snapshots.ToDictionary(x => x.DeviceId), at);
+            return new DisposalAuditChange(before, Snapshot(draft));
+        }, ct);
+
+    public Task ReturnAsync(string code, ReviewDisposalRequest request, CancellationToken ct) =>
+        ReviewAsync(code, DisposalAction.ReturnForRevision, request, ct);
+
+    public Task RejectAsync(string code, ReviewDisposalRequest request, CancellationToken ct) =>
+        ReviewAsync(code, DisposalAction.Reject, request, ct);
+
+    private Task ReviewAsync(string code, DisposalAction action, ReviewDisposalRequest request, CancellationToken ct) =>
+        writer.ChangeAsync(code, action, request, async (draft, _, input, _, at, token) =>
+        {
+            var before = DisposalAuditData.From(draft);
+            foreach (var item in draft.Items.OrderBy(x => x.DeviceId))
+                await uow.DeviceOperationHolds.ReleaseAsync(item.DeviceCodeSnapshot, DeviceOperationKind.Disposal, draft.Id, token);
+            if (action == DisposalAction.Reject) draft.Reject(at);
+            else draft.ReturnForRevision(at);
+            return new DisposalAuditChange(before, DisposalAuditData.From(draft), input.Reason);
+        }, ct);
+
+    private async Task<DisposalDeviceSnapshot[]> LoadSnapshotsAsync(IReadOnlyList<string> codes, CancellationToken ct)
+    {
+        var devices = (await repository.ReadSnapshotsAsync(codes, ct)).ToDictionary(x => x.DeviceCode);
+        return codes.Select(code => devices.GetValueOrDefault(code)
+            ?? throw new UseCaseException(FailureKind.NotFound, "DEVICE_NOT_FOUND", $"Device {code} was not found.")).ToArray();
+    }
+
+    private static DisposalAuditData Snapshot(DeviceDisposal draft) =>
+        DisposalAuditData.From(draft, draft.Items.OrderBy(x => x.LineNo).Select(DisposalAuditLine.From).ToArray());
+}

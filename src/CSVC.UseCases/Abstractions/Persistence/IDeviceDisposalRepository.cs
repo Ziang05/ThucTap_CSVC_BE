@@ -10,6 +10,8 @@ public interface IDeviceDisposalRepository
     Task<string> GetCodeAsync(Guid disposalId, CancellationToken ct);
     Task<DeviceDisposalEvent?> FindRequestAsync(Guid requestId, CancellationToken ct);
     void Add(DeviceDisposal disposal);
+    Task DeleteDraftItemsAsync(DeviceDisposal disposal, CancellationToken ct);
+    Task<IReadOnlyList<DisposalDeviceSnapshot>> ReadSnapshotsAsync(IReadOnlyCollection<string> codes, CancellationToken ct);
     void AddEvent(DeviceDisposalEvent disposalEvent);
 
     Task<PagedResult<DisposalSummary>> ListAsync(DisposalListQuery query, Guid? creatorId, CancellationToken ct);

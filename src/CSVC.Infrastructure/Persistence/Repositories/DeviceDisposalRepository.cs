@@ -26,6 +26,27 @@ public sealed class DeviceDisposalRepository(CsvcDbContext db, TimeProvider cloc
 
     public void Add(DeviceDisposal disposal) => db.DeviceDisposals.Add(disposal);
 
+    public async Task DeleteDraftItemsAsync(DeviceDisposal disposal, CancellationToken ct)
+    {
+        if (disposal.Items.Count == 0) return;
+        db.DeviceDisposalItems.RemoveRange(disposal.Items.ToArray());
+        // Commit is owned by IInventoryTransaction. Flush deletes before staging replacement rows.
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<DisposalDeviceSnapshot>> ReadSnapshotsAsync(
+        IReadOnlyCollection<string> codes, CancellationToken ct)
+    {
+        if (codes.Count == 0) return [];
+        return await (from device in db.Devices
+            where codes.Contains(device.DeviceCode)
+            join department in db.Departments on device.DepartmentId equals department.Id
+            join zone in db.Areas on device.AreaId equals (Guid?)zone.Id into areas
+            from area in areas.DefaultIfEmpty()
+            select new DisposalDeviceSnapshot(device.Id, device.DeviceCode, device.Name, device.DepartmentId,
+                department.Code, device.AreaId, area == null ? null : area.Code, device.Condition)).ToListAsync(ct);
+    }
+
     public void AddEvent(DeviceDisposalEvent disposalEvent) => db.DeviceDisposalEvents.Add(disposalEvent);
 
     private IQueryable<DeviceDisposal> Scoped(Guid? creatorId) =>
@@ -217,7 +238,8 @@ public sealed class DeviceDisposalRepository(CsvcDbContext db, TimeProvider cloc
                 : !db.DeviceOperationHolds.Any(h => h.DeviceId == device.Id || h.DeviceCode == device.DeviceCode),
             ServiceHeld = db.Set<ServiceOrderDeviceHold>().Any(h => h.DeviceId == device.Id),
             ExportGuarded = db.Set<ExportDeviceGuard>().Any(h => h.DeviceId == device.Id),
-            DamagePending = db.Set<DamageReportPendingDevice>().Any(h => h.DeviceId == device.Id),
+            DamagePending = db.DamageReports.Any(report => report.DeviceId == device.Id
+                && report.IncidentType == DamageReportIncidentType.Damage && report.Decision == null),
             RepairOpen = (from line in db.Set<RepairRequestLine>()
                 join request in db.Set<RepairRequest>() on line.RequestId equals request.Id
                 where line.DeviceId == device.Id && !line.Stopped && request.ClosedAt == null

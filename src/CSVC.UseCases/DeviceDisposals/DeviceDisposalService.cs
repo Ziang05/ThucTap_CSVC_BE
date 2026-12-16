@@ -6,7 +6,8 @@ using CSVC.UseCases.Exceptions;
 namespace CSVC.UseCases.DeviceDisposals;
 
 public sealed partial class DeviceDisposalService(IDeviceDisposalRepository repository,
-    DeviceDisposalAccess access, TimeProvider clock) : IDeviceDisposalService
+    DeviceDisposalAccess access, TimeProvider clock, DeviceDisposalWrite writer,
+    IInventoryTransaction transaction, IUnitOfWork uow, DeviceDisposalEligibility eligibility) : IDeviceDisposalService
 {
     public async Task<PagedResult<DisposalSummary>> ListAsync(DisposalListQuery query, CancellationToken ct)
     {
