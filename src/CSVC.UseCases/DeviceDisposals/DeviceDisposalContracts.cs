@@ -119,6 +119,6 @@ public sealed record RecordDisposalResultsRequest : VersionedDisposalRequest
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DisposalResultInput(
-    [property: Required] string DeviceCode,
+    [Required] string DeviceCode,
     DeviceDisposalResultStatus ResultStatus, DateTimeOffset? PerformedAt,
     string? EvidenceReference, string? Reason, string? Notes);

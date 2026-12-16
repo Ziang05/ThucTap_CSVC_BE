@@ -60,6 +60,17 @@ public sealed partial class DeviceDisposalService
             return new DisposalAuditChange(before, Snapshot(draft));
         }, ct);
 
+    public Task ApproveAsync(string code, ApproveDisposalRequest request, CancellationToken ct) =>
+        writer.ChangeAsync(code, DisposalAction.Approve, request, async (draft, actor, input, _, at, token) =>
+        {
+            var items = draft.Items.OrderBy(x => x.LineNo).ToArray();
+            await transaction.LockDevicesAsync(items.Select(x => x.DeviceId), token);
+            await eligibility.RequireAsync(items, actor.EquipmentDepartmentId, draft.Id, at, token);
+            var before = DisposalAuditData.From(draft);
+            draft.Approve(actor.AccountId, input.DecisionReference, at);
+            return new DisposalAuditChange(before, DisposalAuditData.From(draft) with { Notes = input.Notes });
+        }, ct);
+
     public Task ReturnAsync(string code, ReviewDisposalRequest request, CancellationToken ct) =>
         ReviewAsync(code, DisposalAction.ReturnForRevision, request, ct);
 
@@ -75,6 +86,55 @@ public sealed partial class DeviceDisposalService
             if (action == DisposalAction.Reject) draft.Reject(at);
             else draft.ReturnForRevision(at);
             return new DisposalAuditChange(before, DisposalAuditData.From(draft), input.Reason);
+        }, ct);
+
+    public Task RecordResultsAsync(string code, RecordDisposalResultsRequest request, CancellationToken ct) =>
+        writer.ChangeAsync(code, DisposalAction.RecordResults, request, async (draft, actor, input, eventId, at, token) =>
+        {
+            var itemsByCode = draft.Items.ToDictionary(item => item.DeviceCodeSnapshot);
+            var selected = input.Items.Select(result => (Result: result,
+                Item: itemsByCode.GetValueOrDefault(result.DeviceCode) ?? throw Invalid("DISPOSAL_RESULT_INVALID")))
+                .OrderBy(entry => entry.Item.LineNo).ToArray();
+            foreach (var (result, item) in selected)
+            {
+                if (item.ResultStatus != DeviceDisposalResultStatus.Pending)
+                    throw new UseCaseException(FailureKind.Conflict, "DISPOSAL_RESULT_ALREADY_RECORDED",
+                        $"Device {item.DeviceCodeSnapshot} already has a result.");
+                if (result.ResultStatus == DeviceDisposalResultStatus.Disposed
+                    && (result.PerformedAt < draft.ApprovedAt || result.PerformedAt > at))
+                    throw Invalid("DISPOSAL_RESULT_INVALID");
+            }
+
+            await transaction.LockDevicesAsync(selected.Select(entry => entry.Item.DeviceId), token);
+            var disposedItems = selected.Where(entry => entry.Result.ResultStatus == DeviceDisposalResultStatus.Disposed)
+                .Select(entry => entry.Item).ToArray();
+            var disposedIds = disposedItems.Select(item => item.DeviceId).ToArray();
+            await eligibility.RequireAsync(disposedItems, actor.EquipmentDepartmentId, draft.Id, at, token);
+            var devices = await repository.LoadDevicesTrackedAsync(disposedIds, token);
+            var sessions = await repository.LoadOpenDamageSessionsTrackedAsync(disposedIds, token);
+            var before = DisposalAuditData.From(draft, selected.Select(entry => DisposalAuditLine.From(entry.Item)).ToArray());
+            var outcomes = new List<DisposalLineResult>(selected.Length);
+            foreach (var (result, item) in selected)
+            {
+                Guid? closedSessionId = null;
+                if (result.ResultStatus == DeviceDisposalResultStatus.Disposed)
+                {
+                    devices[item.DeviceId].MarkDisposed(at);
+                    if (sessions.TryGetValue(item.DeviceId, out var session))
+                    {
+                        session.ClosedAt = at;
+                        session.ClosedByAccountId = actor.AccountId;
+                        session.Version++;
+                        closedSessionId = session.Id;
+                    }
+                }
+                outcomes.Add(new(item.DeviceId, result.ResultStatus, result.PerformedAt, result.EvidenceReference,
+                    result.Reason, result.Notes, closedSessionId));
+                await uow.DeviceOperationHolds.ReleaseAsync(item.DeviceCodeSnapshot, DeviceOperationKind.Disposal, draft.Id, token);
+            }
+            draft.RecordResults(eventId, actor.AccountId, at, outcomes);
+            return new DisposalAuditChange(before,
+                DisposalAuditData.From(draft, selected.Select(entry => DisposalAuditLine.From(entry.Item)).ToArray()));
         }, ct);
 
     private async Task<DisposalDeviceSnapshot[]> LoadSnapshotsAsync(IReadOnlyList<string> codes, CancellationToken ct)

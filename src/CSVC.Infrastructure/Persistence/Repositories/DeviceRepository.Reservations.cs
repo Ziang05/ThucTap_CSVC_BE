@@ -1,3 +1,4 @@
+using CSVC.Core.DeviceDisposals;
 using CSVC.Core.DeviceLoans;
 using CSVC.Core.DeviceTransfers;
 using CSVC.Core.Devices;
@@ -59,7 +60,7 @@ public sealed partial class DeviceRepository
                     : loan.Status == DeviceLoanStatus.OnLoan ? "OnLoan" : "AwaitingHandover"
                 : transfer != null ? transfer.SourceHandoverConfirmedAt != null ? "AwaitingReceipt" : "AwaitingHandover"
                 : service != null ? "InProgress"
-                : disposal != null ? "PendingApproval" : null,
+                : disposal != null ? disposal.Status == DeviceDisposalStatus.PendingApproval ? "PendingApproval" : "AwaitingDisposal" : null,
                 transfer != null && transfer.InitiationType == TransferInitiationType.SourceDepartment)).ToListAsync(ct);
 
         var serviceHolds = await (from hold in _context.Set<ServiceOrderDeviceHold>().AsNoTracking()

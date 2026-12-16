@@ -1,4 +1,6 @@
+using CSVC.Core.DamageReports;
 using CSVC.Core.DeviceDisposals;
+using CSVC.Core.Devices;
 using CSVC.UseCases.Common;
 using CSVC.UseCases.DeviceDisposals;
 
@@ -12,6 +14,8 @@ public interface IDeviceDisposalRepository
     void Add(DeviceDisposal disposal);
     Task DeleteDraftItemsAsync(DeviceDisposal disposal, CancellationToken ct);
     Task<IReadOnlyList<DisposalDeviceSnapshot>> ReadSnapshotsAsync(IReadOnlyCollection<string> codes, CancellationToken ct);
+    Task<Dictionary<Guid, Device>> LoadDevicesTrackedAsync(Guid[] deviceIds, CancellationToken ct);
+    Task<Dictionary<Guid, DeviceDamageSession>> LoadOpenDamageSessionsTrackedAsync(Guid[] deviceIds, CancellationToken ct);
     void AddEvent(DeviceDisposalEvent disposalEvent);
 
     Task<PagedResult<DisposalSummary>> ListAsync(DisposalListQuery query, Guid? creatorId, CancellationToken ct);

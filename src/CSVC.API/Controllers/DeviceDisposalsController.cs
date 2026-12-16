@@ -65,11 +65,27 @@ public sealed class DeviceDisposalsController(IDeviceDisposalService disposals) 
         return NoContent();
     }
 
+    [HttpPost("{code}/approve")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Approve(string code, ApproveDisposalRequest request, CancellationToken ct)
+    {
+        await disposals.ApproveAsync(code, request, ct);
+        return NoContent();
+    }
+
     [HttpPost("{code}/reject")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Reject(string code, ReviewDisposalRequest request, CancellationToken ct)
     {
         await disposals.RejectAsync(code, request, ct);
+        return NoContent();
+    }
+
+    [HttpPost("{code}/results")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> RecordResults(string code, RecordDisposalResultsRequest request, CancellationToken ct)
+    {
+        await disposals.RecordResultsAsync(code, request, ct);
         return NoContent();
     }
 }

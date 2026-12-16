@@ -47,6 +47,13 @@ public sealed class DeviceDisposalRepository(CsvcDbContext db, TimeProvider cloc
                 department.Code, device.AreaId, area == null ? null : area.Code, device.Condition)).ToListAsync(ct);
     }
 
+    public Task<Dictionary<Guid, Device>> LoadDevicesTrackedAsync(Guid[] deviceIds, CancellationToken ct) =>
+        db.Devices.Where(device => deviceIds.Contains(device.Id)).ToDictionaryAsync(device => device.Id, ct);
+
+    public Task<Dictionary<Guid, DeviceDamageSession>> LoadOpenDamageSessionsTrackedAsync(Guid[] deviceIds, CancellationToken ct) =>
+        db.Set<DeviceDamageSession>().Where(session => deviceIds.Contains(session.DeviceId) && session.ClosedAt == null)
+            .ToDictionaryAsync(session => session.DeviceId, ct);
+
     public void AddEvent(DeviceDisposalEvent disposalEvent) => db.DeviceDisposalEvents.Add(disposalEvent);
 
     private IQueryable<DeviceDisposal> Scoped(Guid? creatorId) =>
