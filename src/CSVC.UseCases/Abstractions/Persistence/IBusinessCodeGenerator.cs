@@ -24,5 +24,6 @@ public enum BusinessCodeKind
     RepairOrder,
     ExportSlip,
     ExportReturnSlip,
-    InventorySlip
+    InventorySlip,
+    DeviceDisposal
 }

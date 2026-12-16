@@ -64,7 +64,7 @@ public sealed class UpdateDeviceRequest
     [RegularExpression("^[A-Fa-f0-9]{64}$")] public string? Version { get; init; }
 }
 
-public enum DeviceAvailability { Available, Reserved, OnLoan, TransferPending, NotReceived }
+public enum DeviceAvailability { Available, Reserved, OnLoan, TransferPending, NotReceived, Disposed }
 public enum DeviceSortBy { DeviceCode, Name, Category, Department }
 public enum DeviceSortDirection { Asc, Desc }
 public enum DeviceWorkflowEligibility { Loan, Transfer, Recovery }

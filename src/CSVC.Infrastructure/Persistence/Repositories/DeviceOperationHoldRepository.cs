@@ -24,7 +24,7 @@ public sealed class DeviceOperationHoldRepository(CsvcDbContext context) : IDevi
         var rows = await context.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO device_operation_holds (device_code, device_id, operation_kind, operation_id, held_at)
             VALUES ({normalizedCode}, {hold.DeviceId}, {hold.OperationKind.ToString()}, {hold.OperationId}, {hold.HeldAt})
-            ON CONFLICT (device_code) DO NOTHING
+            ON CONFLICT DO NOTHING
             """, cancellationToken);
         return rows == 1;
     }

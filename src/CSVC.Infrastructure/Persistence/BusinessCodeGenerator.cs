@@ -30,6 +30,7 @@ public sealed class BusinessCodeGenerator(CsvcDbContext context, TimeProvider cl
             BusinessCodeKind.ExportSlip => "PX",
             BusinessCodeKind.ExportReturnSlip => "NL",
             BusinessCodeKind.InventorySlip => "KK",
+            BusinessCodeKind.DeviceDisposal => "TL",
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         var date = clock.GetUtcNow().ToOffset(VietnamUtcOffset);
@@ -63,6 +64,7 @@ public sealed class BusinessCodeGenerator(CsvcDbContext context, TimeProvider cl
             BusinessCodeKind.ExportSlip => context.ExportSlips.AnyAsync(x => x.DisplayCode == code, ct),
             BusinessCodeKind.ExportReturnSlip => context.Set<ExportReturnSlip>().AnyAsync(x => x.DisplayCode == code, ct),
             BusinessCodeKind.InventorySlip => context.InventorySlips.AnyAsync(x => x.DisplayCode == code, ct),
+            BusinessCodeKind.DeviceDisposal => context.DeviceDisposals.AnyAsync(x => x.DisposalCode == code, ct),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
     }

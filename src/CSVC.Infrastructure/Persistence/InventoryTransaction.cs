@@ -41,7 +41,8 @@ public sealed class InventoryTransaction(CsvcDbContext context) : IInventoryTran
                     {
                         "uq_devices_normalized_device_code" or "uq_device_identities_device_code" or "PK_device_identities" => ("DEVICE_CODE_CONFLICT", "The device code is already in use."),
                         "uq_devices_barcode" or "uq_device_identities_barcode" => ("BARCODE_CONFLICT", "The barcode is already in use."),
-                        "device_operation_holds_pkey" => ("DEVICE_BUSY", "The device is already reserved by another operation."),
+                        "device_operation_holds_pkey" or "uq_device_operation_holds_device_id" => ("DEVICE_BUSY", "The device is already reserved by another operation."),
+                        "uq_device_disposal_events_request_id" => ("IDEMPOTENCY_CONFLICT", "This request identifier belongs to another disposal command."),
                         "uq_device_transfers_code" => ("TRANSFER_CODE_CONFLICT", "The transfer code is already in use."),
                         _ => ("DEVICE_OPERATION_CONFLICT", "The device or operation conflicts with an existing record.")
                     };

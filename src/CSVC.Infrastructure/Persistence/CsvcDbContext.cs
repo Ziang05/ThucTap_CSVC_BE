@@ -8,6 +8,7 @@ using CSVC.Core.Departments;
 using CSVC.Core.DeviceCategories;
 using CSVC.Core.Suppliers;
 using CSVC.Core.Manufacturers;
+using CSVC.Core.DeviceDisposals;
 using CSVC.Core.Devices;
 using CSVC.Core.DeviceReceipts;
 using CSVC.Core.DeviceLoans;
@@ -68,6 +69,9 @@ public class CsvcDbContext(DbContextOptions<CsvcDbContext> options)
 
     public DbSet<ManufacturerHistory> ManufacturerHistories => Set<ManufacturerHistory>();
 
+    public DbSet<DeviceDisposal> DeviceDisposals => Set<DeviceDisposal>();
+    public DbSet<DeviceDisposalItem> DeviceDisposalItems => Set<DeviceDisposalItem>();
+    public DbSet<DeviceDisposalEvent> DeviceDisposalEvents => Set<DeviceDisposalEvent>();
     public DbSet<Device> Devices => Set<Device>();
     public DbSet<DeviceIdentity> DeviceIdentities => Set<DeviceIdentity>();
     public DbSet<DeviceHistory> DeviceHistories => Set<DeviceHistory>();

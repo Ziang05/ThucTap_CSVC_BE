@@ -13,7 +13,8 @@ public enum DeviceOperationKind
     Loan,
     Transfer,
     ServiceOrder,
-    Procurement
+    Procurement,
+    Disposal
 }
 
 public enum DeviceCodeSource

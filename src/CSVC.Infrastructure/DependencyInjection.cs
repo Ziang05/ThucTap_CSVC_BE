@@ -93,6 +93,7 @@ public static class DependencyInjection
         services.AddScoped<IManufacturerRepository, ManufacturerRepository>();
         services.AddScoped<IManufacturerHistoryRepository, ManufacturerHistoryRepository>();
         services.AddScoped<IDeviceRepository, DeviceRepository>();
+        services.AddScoped<IDeviceDisposalRepository, DeviceDisposalRepository>();
         services.AddScoped<IDeviceIdentityRepository, DeviceIdentityRepository>();
         services.AddScoped<IDeviceHistoryRepository, DeviceHistoryRepository>();
         services.AddScoped<IDeviceOperationHoldRepository, DeviceOperationHoldRepository>();

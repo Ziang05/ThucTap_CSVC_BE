@@ -20,6 +20,7 @@ public sealed class DeviceConfiguration : IEntityTypeConfiguration<Device>
             table.HasCheckConstraint("ck_devices_barcode", "btrim(barcode) <> ''");
             table.HasCheckConstraint("ck_devices_name", "btrim(name) <> ''");
             table.HasCheckConstraint("ck_devices_use_state", "use_state IN ('Unspecified', 'InStorage', 'InUse') AND (use_state = 'Unspecified' OR quantity = 1)");
+            table.HasCheckConstraint("ck_devices_disposed", "disposed_at IS NULL OR (quantity = 0 AND use_state = 'Unspecified')");
             table.HasCheckConstraint("ck_devices_quantity", "quantity IN (0, 1)");
             table.HasCheckConstraint("ck_devices_purchase_price", "purchase_price IS NULL OR purchase_price >= 0");
             table.HasCheckConstraint("ck_devices_parent_not_self", "parent_device_id IS NULL OR parent_device_id <> id");
@@ -51,6 +52,7 @@ public sealed class DeviceConfiguration : IEntityTypeConfiguration<Device>
         builder.Property(x => x.Status).HasColumnName("status").HasColumnType("entity_status").HasDefaultValue(EntityStatus.Active);
         builder.Property(x => x.Condition).HasColumnName("condition").HasColumnType("device_condition").HasDefaultValue(DeviceCondition.Good);
         builder.Property(x => x.Notes).HasColumnName("notes").HasColumnType("text");
+        builder.Property(x => x.DisposedAt).HasColumnName("disposed_at");
         builder.Property(x => x.Version).HasColumnName("version").HasColumnType("integer").HasDefaultValue(1).IsConcurrencyToken();
         builder.HasIndex(x => new { x.DepartmentId, x.Status }).HasDatabaseName("ix_devices_department_status");
         builder.HasIndex(x => x.CategoryId).HasDatabaseName("ix_devices_category");

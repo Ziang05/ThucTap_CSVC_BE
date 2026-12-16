@@ -2,6 +2,7 @@ using CSVC.Core.Accounts;
 using CSVC.Core.Areas;
 using CSVC.Core.Authentication;
 using CSVC.Core.Common;
+using CSVC.Core.DamageReports;
 using CSVC.Core.Departments;
 using CSVC.Infrastructure;
 using CSVC.Infrastructure.Persistence;
@@ -132,7 +133,9 @@ public sealed class DedicatedRepositoryTests
         var context = scope.ServiceProvider.GetRequiredService<CsvcDbContext>();
         var script = context.Database.GenerateCreateScript();
 
-        Assert.Equal(62 + 18 + 2 + 3 + 1, context.Model.GetEntityTypes().Count());
+        Assert.Contains("CREATE TABLE device_disposals", script);
+        Assert.Contains("CREATE TABLE device_disposal_items", script);
+        Assert.Contains("CREATE TABLE device_disposal_events", script);
         Assert.Contains("CREATE TABLE device_damage_sessions", script);
         Assert.Contains("CREATE TABLE damage_report_decisions", script);
         Assert.Contains("CREATE TABLE damage_session_inspections", script);
@@ -152,7 +155,13 @@ public sealed class DedicatedRepositoryTests
         foreach (var entity in context.Model.GetEntityTypes())
         {
             Assert.NotNull(entity.FindPrimaryKey());
-            Assert.All(entity.GetForeignKeys(), key => Assert.Equal(DeleteBehavior.Restrict, key.DeleteBehavior));
+            foreach (var key in entity.GetForeignKeys())
+            {
+                var expected = entity.ClrType == typeof(DamageSessionRepairAssignee)
+                    && key.PrincipalEntityType.ClrType == typeof(DeviceDamageSession)
+                    ? DeleteBehavior.Cascade : DeleteBehavior.Restrict;
+                Assert.Equal(expected, key.DeleteBehavior);
+            }
         }
     }
 

@@ -1464,6 +1464,328 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("approved_at");
+
+                    b.Property<Guid?>("ApprovedByAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("approved_by_account_id");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("CreatedByAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_account_id");
+
+                    b.Property<string>("DecisionReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("decision_reference");
+
+                    b.Property<string>("DisposalCode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("disposal_code");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("status");
+
+                    b.Property<int>("SubmissionNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("submission_no");
+
+                    b.Property<DateTimeOffset?>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApprovedByAccountId");
+
+                    b.HasIndex("DisposalCode")
+                        .IsUnique()
+                        .HasDatabaseName("uq_device_disposals_code");
+
+                    b.HasIndex("CreatedByAccountId", "CreatedAt", "Id")
+                        .IsDescending(false, true, false);
+
+                    b.HasIndex("Status", "CreatedAt", "Id")
+                        .IsDescending(false, true, false);
+
+                    b.ToTable("device_disposals", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_device_disposals_approval", "(status IN ('Approved', 'PartiallyProcessed', 'Completed')\n    AND approved_by_account_id IS NOT NULL AND approved_at IS NOT NULL\n    AND approved_at BETWEEN submitted_at AND updated_at\n    AND decision_reference IS NOT NULL AND btrim(decision_reference) <> '')\nOR (status NOT IN ('Approved', 'PartiallyProcessed', 'Completed')\n    AND approved_by_account_id IS NULL AND approved_at IS NULL AND decision_reference IS NULL)");
+
+                            t.HasCheckConstraint("ck_device_disposals_completion", "(status = 'Completed' AND completed_at IS NOT NULL AND completed_at BETWEEN approved_at AND updated_at)\nOR (status <> 'Completed' AND completed_at IS NULL)");
+
+                            t.HasCheckConstraint("ck_device_disposals_progress", "version >= 1 AND submission_no >= 0 AND updated_at >= created_at\nAND ((submission_no = 0 AND submitted_at IS NULL AND status IN ('Draft', 'Cancelled'))\n  OR (submission_no > 0 AND submitted_at IS NOT NULL AND submitted_at BETWEEN created_at AND updated_at))");
+
+                            t.HasCheckConstraint("ck_device_disposals_status", "status IN ('Draft', 'PendingApproval', 'Cancelled', 'Rejected', 'Approved', 'PartiallyProcessed', 'Completed')");
+
+                            t.HasCheckConstraint("ck_device_disposals_text", "btrim(disposal_code) <> '' AND (reason IS NULL OR btrim(reason) <> '') AND (notes IS NULL OR btrim(notes) <> '') AND (status IN ('Draft', 'Cancelled') OR reason IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposalEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid>("ActorAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_account_id");
+
+                    b.Property<string>("AfterData")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("after_data");
+
+                    b.Property<string>("BeforeData")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("before_data");
+
+                    b.Property<Guid>("DisposalId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("disposal_id");
+
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("from_status");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<int>("SubmissionNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("submission_no");
+
+                    b.Property<string>("ToStatus")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("to_status");
+
+                    b.Property<int>("VersionAfter")
+                        .HasColumnType("integer")
+                        .HasColumnName("version_after");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorAccountId");
+
+                    b.HasIndex("RequestId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_device_disposal_events_request_id");
+
+                    b.HasIndex("DisposalId", "VersionAfter")
+                        .IsUnique()
+                        .IsDescending(false, true);
+
+                    b.ToTable("device_disposal_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_device_disposal_events_action", "action IN ('Created', 'DraftSaved', 'Submitted', 'Returned', 'Rejected', 'Approved', 'Cancelled', 'ResultsRecorded')");
+
+                            t.HasCheckConstraint("ck_device_disposal_events_payload", "version_after >= 1 AND submission_no >= 0\nAND (reason IS NULL OR btrim(reason) <> '')\nAND (action NOT IN ('Returned', 'Rejected') OR reason IS NOT NULL)\nAND jsonb_typeof(after_data) = 'object'\nAND ((action = 'Created' AND before_data IS NULL AND from_status IS NULL AND version_after = 1\n  AND submission_no = 0 AND to_status = 'Draft')\n  OR (action <> 'Created' AND before_data IS NOT NULL AND jsonb_typeof(before_data) = 'object'\n    AND from_status IS NOT NULL AND version_after > 1))");
+
+                            t.HasCheckConstraint("ck_device_disposal_events_request", "request_id <> '00000000-0000-0000-0000-000000000000' AND request_hash ~ '^[0-9a-fA-F]{64}$'");
+
+                            t.HasCheckConstraint("ck_device_disposal_events_status", "(from_status IS NULL OR from_status IN ('Draft', 'PendingApproval', 'Cancelled', 'Rejected', 'Approved', 'PartiallyProcessed', 'Completed')) AND to_status IN ('Draft', 'PendingApproval', 'Cancelled', 'Rejected', 'Approved', 'PartiallyProcessed', 'Completed')");
+                        });
+                });
+
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposalItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AreaCodeSnapshot")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("area_code_snapshot");
+
+                    b.Property<Guid?>("AreaIdSnapshot")
+                        .HasColumnType("uuid")
+                        .HasColumnName("area_id_snapshot");
+
+                    b.Property<Guid?>("ClosedDamageSessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("closed_damage_session_id");
+
+                    b.Property<string>("ConditionSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("condition_snapshot");
+
+                    b.Property<string>("DepartmentCodeSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("department_code_snapshot");
+
+                    b.Property<Guid>("DepartmentIdSnapshot")
+                        .HasColumnType("uuid")
+                        .HasColumnName("department_id_snapshot");
+
+                    b.Property<string>("DeviceCodeSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("device_code_snapshot");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("DeviceNameSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("device_name_snapshot");
+
+                    b.Property<Guid>("DisposalId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("disposal_id");
+
+                    b.Property<string>("EvidenceReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("evidence_reference");
+
+                    b.Property<int>("LineNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("line_no");
+
+                    b.Property<DateTimeOffset?>("PerformedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("performed_at");
+
+                    b.Property<DateTimeOffset?>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<Guid?>("RecordedByAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("recorded_by_account_id");
+
+                    b.Property<Guid?>("ResultEventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("result_event_id");
+
+                    b.Property<string>("ResultNotes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("result_notes");
+
+                    b.Property<string>("ResultReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("result_reason");
+
+                    b.Property<string>("ResultStatus")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("result_status");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AreaIdSnapshot");
+
+                    b.HasIndex("ClosedDamageSessionId")
+                        .IsUnique()
+                        .HasFilter("closed_damage_session_id IS NOT NULL");
+
+                    b.HasIndex("DepartmentIdSnapshot");
+
+                    b.HasIndex("DeviceId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_device_disposal_items_disposed_device")
+                        .HasFilter("result_status = 'Disposed'");
+
+                    b.HasIndex("RecordedByAccountId");
+
+                    b.HasIndex("DeviceId", "DisposalId");
+
+                    b.HasIndex("DisposalId", "DeviceId")
+                        .IsUnique();
+
+                    b.HasIndex("DisposalId", "LineNo")
+                        .IsUnique();
+
+                    b.HasIndex("DisposalId", "ResultEventId");
+
+                    b.ToTable("device_disposal_items", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_device_disposal_items_line", "line_no BETWEEN 1 AND 200");
+
+                            t.HasCheckConstraint("ck_device_disposal_items_result", "(result_notes IS NULL OR btrim(result_notes) <> '') AND (\n  (result_status = 'Pending' AND result_event_id IS NULL AND recorded_at IS NULL\n    AND recorded_by_account_id IS NULL AND performed_at IS NULL AND evidence_reference IS NULL\n    AND result_reason IS NULL AND result_notes IS NULL AND closed_damage_session_id IS NULL)\n  OR (result_event_id IS NOT NULL AND recorded_at IS NOT NULL AND recorded_by_account_id IS NOT NULL AND (\n    (result_status = 'Disposed' AND performed_at IS NOT NULL AND performed_at <= recorded_at\n      AND evidence_reference IS NOT NULL AND btrim(evidence_reference) <> '' AND result_reason IS NULL)\n    OR (result_status = 'NotPerformed' AND performed_at IS NULL AND evidence_reference IS NULL\n      AND result_reason IS NOT NULL AND btrim(result_reason) <> '' AND closed_damage_session_id IS NULL)\n  ))\n)");
+
+                            t.HasCheckConstraint("ck_device_disposal_items_snapshot", "btrim(device_code_snapshot) <> '' AND btrim(device_name_snapshot) <> ''\nAND btrim(department_code_snapshot) <> '' AND condition_snapshot IN ('Good', 'Damaged', 'Missing')\nAND ((area_id_snapshot IS NULL AND area_code_snapshot IS NULL)\n  OR (area_id_snapshot IS NOT NULL AND area_code_snapshot IS NOT NULL AND btrim(area_code_snapshot) <> ''))");
+                        });
+                });
+
             modelBuilder.Entity("CSVC.Core.DeviceLoans.DeviceLoan", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2178,7 +2500,7 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("ck_device_transfers_reason", "btrim(reason) <> ''");
 
-                            t.HasCheckConstraint("ck_equipment_recovery_workflow", "initiation_type IN ('SourceDepartment','EquipmentDepartment') AND\r\n(initiation_type = 'SourceDepartment' OR (\r\n    transfer_type = 'Recovery' AND create_request_id IS NOT NULL AND create_request_id <> '00000000-0000-0000-0000-000000000000'::uuid\r\n    AND create_request_hash IS NOT NULL AND create_request_hash ~ '^[0-9A-F]{64}$'\r\n    AND receiver_confirmed_account_id IS NULL AND receiver_confirmed_at IS NULL\r\n    AND receiver_rejected_account_id IS NULL AND receiver_rejected_at IS NULL\r\n    AND decision_account_id IS NULL AND decided_at IS NULL\r\n    AND (source_accepted_by_account_id IS NULL) = (source_accepted_at IS NULL)\r\n    AND (source_rejected_by_account_id IS NULL) = (source_rejected_at IS NULL)\r\n    AND (source_handover_confirmed_by_account_id IS NULL) = (source_handover_confirmed_at IS NULL)\r\n    AND (source_accepted_at IS NULL OR source_accepted_at >= created_at)\r\n    AND (source_rejected_at IS NULL OR source_rejected_at >= created_at)\r\n    AND (source_handover_confirmed_at IS NULL OR (source_accepted_at IS NOT NULL AND source_handover_confirmed_at >= source_accepted_at))\r\n    AND (status::text NOT IN ('APPROVED','COMPLETED') OR source_accepted_at IS NOT NULL)\r\n    AND (status::text NOT IN ('PENDING_CONFIRMATION','CANCELLED','REJECTED') OR source_accepted_at IS NULL)\r\n    AND (status::text <> 'REJECTED' OR (source_rejected_at IS NOT NULL AND source_rejection_reason IS NOT NULL AND btrim(source_rejection_reason) <> ''))\r\n    AND (status::text = 'REJECTED' OR source_rejected_at IS NULL)\r\n    AND (status::text <> 'COMPLETED' OR (source_handover_confirmed_at IS NOT NULL AND completed_at IS NOT NULL\r\n        AND target_handover_account_id IS NOT NULL AND completed_at >= source_handover_confirmed_at))\r\n    AND status::text IN ('PENDING_CONFIRMATION','APPROVED','COMPLETED','REJECTED','CANCELLED')\r\n))");
+                            t.HasCheckConstraint("ck_equipment_recovery_workflow", "initiation_type IN ('SourceDepartment','EquipmentDepartment') AND\n(initiation_type = 'SourceDepartment' OR (\n    transfer_type = 'Recovery' AND create_request_id IS NOT NULL AND create_request_id <> '00000000-0000-0000-0000-000000000000'::uuid\n    AND create_request_hash IS NOT NULL AND create_request_hash ~ '^[0-9A-F]{64}$'\n    AND receiver_confirmed_account_id IS NULL AND receiver_confirmed_at IS NULL\n    AND receiver_rejected_account_id IS NULL AND receiver_rejected_at IS NULL\n    AND decision_account_id IS NULL AND decided_at IS NULL\n    AND (source_accepted_by_account_id IS NULL) = (source_accepted_at IS NULL)\n    AND (source_rejected_by_account_id IS NULL) = (source_rejected_at IS NULL)\n    AND (source_handover_confirmed_by_account_id IS NULL) = (source_handover_confirmed_at IS NULL)\n    AND (source_accepted_at IS NULL OR source_accepted_at >= created_at)\n    AND (source_rejected_at IS NULL OR source_rejected_at >= created_at)\n    AND (source_handover_confirmed_at IS NULL OR (source_accepted_at IS NOT NULL AND source_handover_confirmed_at >= source_accepted_at))\n    AND (status::text NOT IN ('APPROVED','COMPLETED') OR source_accepted_at IS NOT NULL)\n    AND (status::text NOT IN ('PENDING_CONFIRMATION','CANCELLED','REJECTED') OR source_accepted_at IS NULL)\n    AND (status::text <> 'REJECTED' OR (source_rejected_at IS NOT NULL AND source_rejection_reason IS NOT NULL AND btrim(source_rejection_reason) <> ''))\n    AND (status::text = 'REJECTED' OR source_rejected_at IS NULL)\n    AND (status::text <> 'COMPLETED' OR (source_handover_confirmed_at IS NOT NULL AND completed_at IS NOT NULL\n        AND target_handover_account_id IS NOT NULL AND completed_at >= source_handover_confirmed_at))\n    AND status::text IN ('PENDING_CONFIRMATION','APPROVED','COMPLETED','REJECTED','CANCELLED')\n))");
                         });
                 });
 
@@ -2331,6 +2653,10 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .HasColumnType("varchar(32)")
                         .HasColumnName("device_code");
 
+                    b.Property<DateTimeOffset?>("DisposedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("disposed_at");
+
                     b.Property<Guid?>("ManufacturerId")
                         .HasColumnType("uuid")
                         .HasColumnName("manufacturer_id");
@@ -2448,6 +2774,8 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("ck_devices_barcode", "btrim(barcode) <> ''");
 
                             t.HasCheckConstraint("ck_devices_device_code", "btrim(device_code) <> ''");
+
+                            t.HasCheckConstraint("ck_devices_disposed", "disposed_at IS NULL OR (quantity = 0 AND use_state = 'Unspecified')");
 
                             t.HasCheckConstraint("ck_devices_name", "btrim(name) <> ''");
 
@@ -6839,6 +7167,77 @@ namespace CSVC.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposal", b =>
+                {
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("ApprovedByAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposalEvent", b =>
+                {
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("ActorAccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.DeviceDisposals.DeviceDisposal", null)
+                        .WithMany()
+                        .HasForeignKey("DisposalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposalItem", b =>
+                {
+                    b.HasOne("CSVC.Core.Areas.Area", null)
+                        .WithMany()
+                        .HasForeignKey("AreaIdSnapshot")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.DamageReports.DeviceDamageSession", null)
+                        .WithMany()
+                        .HasForeignKey("ClosedDamageSessionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.Departments.Department", null)
+                        .WithMany()
+                        .HasForeignKey("DepartmentIdSnapshot")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.DeviceDisposals.DeviceDisposal", null)
+                        .WithMany("Items")
+                        .HasForeignKey("DisposalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CSVC.Core.Accounts.Account", null)
+                        .WithMany()
+                        .HasForeignKey("RecordedByAccountId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CSVC.Core.DeviceDisposals.DeviceDisposalEvent", null)
+                        .WithMany()
+                        .HasForeignKey("DisposalId", "ResultEventId")
+                        .HasPrincipalKey("DisposalId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("CSVC.Core.DeviceLoans.DeviceLoan", b =>
                 {
                     b.HasOne("CSVC.Core.Accounts.Account", null)
@@ -8187,6 +8586,11 @@ namespace CSVC.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("CSVC.Core.DamageReports.DeviceDamageSession", b =>
                 {
                     b.Navigation("RepairAssignees");
+                });
+
+            modelBuilder.Entity("CSVC.Core.DeviceDisposals.DeviceDisposal", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("CSVC.Core.DeviceLoans.DeviceLoan", b =>

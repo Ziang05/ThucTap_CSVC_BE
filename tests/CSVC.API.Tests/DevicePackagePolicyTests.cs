@@ -24,9 +24,12 @@ public sealed class DevicePackagePolicyTests
         {
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync("20261120000100_ReconcileLegacyComponentGuards");
-            var parent = await db.Devices.SingleAsync(d => d.DeviceCode == "TB-ROLE-001");
-            var child = await db.Devices.SingleAsync(d => d.DeviceCode == "TB-ROLE-002");
-            child.ParentDeviceId = parent.Id; await db.SaveChangesAsync();
+            // Use columns from the downgraded schema before applying the current EF model.
+            await db.Database.ExecuteSqlRawAsync("""
+                UPDATE devices
+                SET parent_device_id = (SELECT id FROM devices WHERE device_code = 'TB-ROLE-001')
+                WHERE device_code = 'TB-ROLE-002'
+                """);
             var before = await db.Devices.OrderBy(d => d.DeviceCode).Select(d => new { d.Id, d.Barcode, d.ParentDeviceId, d.Quantity }).ToArrayAsync();
             await migrator.MigrateAsync();
             Assert.Equal(before, await db.Devices.OrderBy(d => d.DeviceCode).Select(d => new { d.Id, d.Barcode, d.ParentDeviceId, d.Quantity }).ToArrayAsync());

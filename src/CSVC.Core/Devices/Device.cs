@@ -26,5 +26,16 @@ public sealed class Device
     public EntityStatus Status { get; set; } = EntityStatus.Active;
     public DeviceCondition Condition { get; set; } = DeviceCondition.Good;
     public string? Notes { get; set; }
+    public DateTimeOffset? DisposedAt { get; private set; }
     public int Version { get; set; } = 1;
+
+    public void MarkDisposed(DateTimeOffset recordedAt)
+    {
+        if (DisposedAt.HasValue || Quantity != 1)
+            throw new InvalidOperationException("Only a received device can be disposed.");
+        DisposedAt = recordedAt.ToUniversalTime();
+        Quantity = 0;
+        UseState = DeviceUseState.Unspecified;
+        Version++;
+    }
 }
