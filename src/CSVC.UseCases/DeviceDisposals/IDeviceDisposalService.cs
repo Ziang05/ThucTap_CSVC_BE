@@ -8,6 +8,7 @@ public interface IDeviceDisposalService
     Task SaveDraftAsync(string code, SaveDisposalDraftRequest request, CancellationToken ct);
     Task CancelAsync(string code, CancelDisposalRequest request, CancellationToken ct);
     Task SubmitAsync(string code, VersionedDisposalRequest request, CancellationToken ct);
+    Task WithdrawAsync(string code, VersionedDisposalRequest request, CancellationToken ct);
     Task ReturnAsync(string code, ReviewDisposalRequest request, CancellationToken ct);
     Task ApproveAsync(string code, ApproveDisposalRequest request, CancellationToken ct);
     Task RejectAsync(string code, ReviewDisposalRequest request, CancellationToken ct);

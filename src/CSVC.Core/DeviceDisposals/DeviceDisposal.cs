@@ -72,7 +72,7 @@ public sealed class DeviceDisposal
         MoveTo(DeviceDisposalStatus.Cancelled, now);
     }
 
-    public void ReturnForRevision(DateTimeOffset now)
+    public void ReopenDraft(DateTimeOffset now)
     {
         RequireStatus(DeviceDisposalStatus.PendingApproval);
         MoveTo(DeviceDisposalStatus.Draft, now);

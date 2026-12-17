@@ -143,6 +143,7 @@ public sealed class DeviceDisposalWrite(IInventoryTransaction transaction, IDevi
         DisposalAction.SaveDraft => DeviceDisposalEventAction.DraftSaved,
         DisposalAction.SubmitDraft => DeviceDisposalEventAction.Submitted,
         DisposalAction.Cancel => DeviceDisposalEventAction.Cancelled,
+        DisposalAction.Withdraw => DeviceDisposalEventAction.Withdrawn,
         DisposalAction.ReturnForRevision => DeviceDisposalEventAction.Returned,
         DisposalAction.Reject => DeviceDisposalEventAction.Rejected,
         DisposalAction.Approve => DeviceDisposalEventAction.Approved,

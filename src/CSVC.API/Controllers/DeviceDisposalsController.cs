@@ -57,6 +57,14 @@ public sealed class DeviceDisposalsController(IDeviceDisposalService disposals) 
         return NoContent();
     }
 
+    [HttpPost("{code}/withdraw")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Withdraw(string code, VersionedDisposalRequest request, CancellationToken ct)
+    {
+        await disposals.WithdrawAsync(code, request, ct);
+        return NoContent();
+    }
+
     [HttpPost("{code}/return-for-revision")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Return(string code, ReviewDisposalRequest request, CancellationToken ct)

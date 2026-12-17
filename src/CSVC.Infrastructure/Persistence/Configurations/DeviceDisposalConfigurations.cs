@@ -135,7 +135,7 @@ public sealed class DeviceDisposalEventConfiguration : IEntityTypeConfiguration<
             const string statuses = "('Draft', 'PendingApproval', 'Cancelled', 'Rejected', 'Approved', 'PartiallyProcessed', 'Completed')";
             table.HasCheckConstraint("ck_device_disposal_events_status", $"(from_status IS NULL OR from_status IN {statuses}) AND to_status IN {statuses}");
             table.HasCheckConstraint("ck_device_disposal_events_action",
-                "action IN ('Created', 'DraftSaved', 'Submitted', 'Returned', 'Rejected', 'Approved', 'Cancelled', 'ResultsRecorded')");
+                "action IN ('Created', 'DraftSaved', 'Submitted', 'Returned', 'Rejected', 'Approved', 'Cancelled', 'ResultsRecorded', 'Withdrawn')");
             table.HasCheckConstraint("ck_device_disposal_events_request",
                 "request_id <> '00000000-0000-0000-0000-000000000000' AND request_hash ~ '^[0-9a-fA-F]{64}$'");
             table.HasCheckConstraint("ck_device_disposal_events_payload", """

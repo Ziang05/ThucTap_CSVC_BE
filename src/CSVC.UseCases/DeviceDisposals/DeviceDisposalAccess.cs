@@ -13,7 +13,7 @@ public sealed record DeviceDisposalActor(Guid AccountId, Guid EquipmentDepartmen
 
     public bool CanAct(DisposalAction action, Guid createdBy) => action switch
     {
-        DisposalAction.SaveDraft or DisposalAction.SubmitDraft or DisposalAction.Cancel => !IsManager && createdBy == AccountId,
+        DisposalAction.SaveDraft or DisposalAction.SubmitDraft or DisposalAction.Cancel or DisposalAction.Withdraw => !IsManager && createdBy == AccountId,
         DisposalAction.ReturnForRevision or DisposalAction.Reject or DisposalAction.Approve => IsManager,
         DisposalAction.RecordResults => IsManager || createdBy == AccountId,
         _ => false
@@ -24,7 +24,7 @@ public sealed record DeviceDisposalActor(Guid AccountId, Guid EquipmentDepartmen
         DisposalAction[] actions = status switch
         {
             DeviceDisposalStatus.Draft => [DisposalAction.SaveDraft, DisposalAction.SubmitDraft, DisposalAction.Cancel],
-            DeviceDisposalStatus.PendingApproval => [DisposalAction.ReturnForRevision, DisposalAction.Reject, DisposalAction.Approve],
+            DeviceDisposalStatus.PendingApproval => [DisposalAction.Withdraw, DisposalAction.ReturnForRevision, DisposalAction.Reject, DisposalAction.Approve],
             DeviceDisposalStatus.Approved or DeviceDisposalStatus.PartiallyProcessed => [DisposalAction.RecordResults],
             _ => []
         };

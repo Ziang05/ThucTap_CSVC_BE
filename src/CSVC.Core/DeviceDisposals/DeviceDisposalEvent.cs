@@ -1,6 +1,6 @@
 namespace CSVC.Core.DeviceDisposals;
 
-public enum DeviceDisposalEventAction { Created, DraftSaved, Submitted, Returned, Rejected, Approved, Cancelled, ResultsRecorded }
+public enum DeviceDisposalEventAction { Created, DraftSaved, Submitted, Returned, Rejected, Approved, Cancelled, ResultsRecorded, Withdrawn }
 
 public sealed class DeviceDisposalEvent
 {

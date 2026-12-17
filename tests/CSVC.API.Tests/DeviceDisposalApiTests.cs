@@ -216,6 +216,36 @@ public sealed class DeviceDisposalApiTests
     }
 
     [PostgreSqlFact]
+    public async Task Creator_can_withdraw_pending_disposal_and_resubmit()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        var draft = await Read(await f.Staff.PostAsJsonAsync(Root, new
+        {
+            requestId = Guid.NewGuid(), reason = "Thiết bị xuống cấp", deviceCodes = new[] { "TB-ROLE-001" }
+        }), HttpStatusCode.Created);
+        var route = Root + "/" + draft.GetProperty("disposalCode").GetString();
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", new { requestId = Guid.NewGuid(), version = 1 }), HttpStatusCode.NoContent);
+
+        var withdrawal = new { requestId = Guid.NewGuid(), version = 2 };
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/withdraw", withdrawal), HttpStatusCode.Forbidden);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/withdraw", withdrawal), HttpStatusCode.NoContent);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/withdraw", withdrawal), HttpStatusCode.NoContent);
+        var reopened = await Read(await f.Staff.GetAsync(route));
+        Assert.Equal("Draft", reopened.GetProperty("status").GetString());
+        Assert.Equal(3, reopened.GetProperty("version").GetInt32());
+        Assert.Single(reopened.GetProperty("items").EnumerateArray());
+
+        await f.InDb(async db =>
+        {
+            Assert.Empty(await db.DeviceOperationHolds.ToListAsync());
+            var recorded = await db.Set<DeviceDisposalEvent>().SingleAsync(x => x.RequestId == withdrawal.requestId);
+            Assert.Equal(DeviceDisposalEventAction.Withdrawn, recorded.Action);
+        });
+
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", new { requestId = Guid.NewGuid(), version = 3 }), HttpStatusCode.NoContent);
+    }
+
+    [PostgreSqlFact]
     public async Task Approval_and_results_preserve_holds_until_processed_and_publish_scoped_lifecycle()
     {
         await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);

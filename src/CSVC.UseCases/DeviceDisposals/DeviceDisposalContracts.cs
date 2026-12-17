@@ -10,7 +10,7 @@ namespace CSVC.UseCases.DeviceDisposals;
 public enum DisposalSortBy { CreatedAt, DisposalCode, UpdatedAt }
 public enum DisposalDeviceSortBy { DeviceCode, Name, Category, Area, Condition, Selectable }
 public enum DisposalDeviceBlockReason { Disposed, NotReceived, OutsideEquipmentDepartment, Missing, HoldLost, Held, Exported, FutureDamageSession }
-public enum DisposalAction { SaveDraft, SubmitDraft, Cancel, ReturnForRevision, Reject, Approve, RecordResults }
+public enum DisposalAction { SaveDraft, SubmitDraft, Cancel, ReturnForRevision, Reject, Approve, RecordResults, Withdraw }
 
 public record DisposalPage
 {

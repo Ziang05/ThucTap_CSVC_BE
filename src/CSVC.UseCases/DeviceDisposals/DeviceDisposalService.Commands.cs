@@ -83,21 +83,25 @@ public sealed partial class DeviceDisposalService
             return new DisposalAuditChange(before, DisposalAuditData.From(draft) with { Notes = input.Notes });
         }, ct);
 
+    public Task WithdrawAsync(string code, VersionedDisposalRequest request, CancellationToken ct) =>
+        ResolveSubmissionAsync(code, DisposalAction.Withdraw, request, ct);
+
     public Task ReturnAsync(string code, ReviewDisposalRequest request, CancellationToken ct) =>
-        ReviewAsync(code, DisposalAction.ReturnForRevision, request, ct);
+        ResolveSubmissionAsync(code, DisposalAction.ReturnForRevision, request, ct);
 
     public Task RejectAsync(string code, ReviewDisposalRequest request, CancellationToken ct) =>
-        ReviewAsync(code, DisposalAction.Reject, request, ct);
+        ResolveSubmissionAsync(code, DisposalAction.Reject, request, ct);
 
-    private Task ReviewAsync(string code, DisposalAction action, ReviewDisposalRequest request, CancellationToken ct) =>
+    private Task ResolveSubmissionAsync<T>(string code, DisposalAction action, T request, CancellationToken ct)
+        where T : VersionedDisposalRequest =>
         writer.ChangeAsync(code, action, request, async (draft, _, input, _, at, token) =>
         {
             var before = DisposalAuditData.From(draft);
             foreach (var item in draft.Items.OrderBy(x => x.DeviceId))
                 await uow.DeviceOperationHolds.ReleaseAsync(item.DeviceCodeSnapshot, DeviceOperationKind.Disposal, draft.Id, token);
             if (action == DisposalAction.Reject) draft.Reject(at);
-            else draft.ReturnForRevision(at);
-            return new DisposalAuditChange(before, DisposalAuditData.From(draft), input.Reason);
+            else draft.ReopenDraft(at);
+            return new DisposalAuditChange(before, DisposalAuditData.From(draft), (input as ReviewDisposalRequest)?.Reason);
         }, ct);
 
     public Task RecordResultsAsync(string code, RecordDisposalResultsRequest request, CancellationToken ct) =>

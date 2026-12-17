@@ -1643,7 +1643,7 @@ namespace CSVC.Infrastructure.Persistence.Migrations
 
                     b.ToTable("device_disposal_events", null, t =>
                         {
-                            t.HasCheckConstraint("ck_device_disposal_events_action", "action IN ('Created', 'DraftSaved', 'Submitted', 'Returned', 'Rejected', 'Approved', 'Cancelled', 'ResultsRecorded')");
+                            t.HasCheckConstraint("ck_device_disposal_events_action", "action IN ('Created', 'DraftSaved', 'Submitted', 'Returned', 'Rejected', 'Approved', 'Cancelled', 'ResultsRecorded', 'Withdrawn')");
 
                             t.HasCheckConstraint("ck_device_disposal_events_payload", "version_after >= 1 AND submission_no >= 0\nAND (reason IS NULL OR btrim(reason) <> '')\nAND (action NOT IN ('Returned', 'Rejected') OR reason IS NOT NULL)\nAND jsonb_typeof(after_data) = 'object'\nAND ((action = 'Created' AND before_data IS NULL AND from_status IS NULL AND version_after = 1\n  AND submission_no = 0 AND to_status = 'Draft')\n  OR (action <> 'Created' AND before_data IS NOT NULL AND jsonb_typeof(before_data) = 'object'\n    AND from_status IS NOT NULL AND version_after > 1))");
 
