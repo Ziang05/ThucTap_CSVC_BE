@@ -8,6 +8,8 @@ using CSVC.UseCases.Accounts.DTOs;
 namespace CSVC.UseCases.DeviceDisposals;
 
 public enum DisposalSortBy { CreatedAt, DisposalCode, UpdatedAt }
+public enum DisposalDeviceSortBy { DeviceCode, Name, Category, Area, Condition, Selectable }
+public enum DisposalDeviceBlockReason { Disposed, NotReceived, OutsideEquipmentDepartment, Missing, HoldLost, Held, Exported, FutureDamageSession }
 public enum DisposalAction { SaveDraft, SubmitDraft, Cancel, ReturnForRevision, Reject, Approve, RecordResults }
 
 public record DisposalPage
@@ -19,6 +21,13 @@ public record DisposalPage
 public sealed record DisposalOptionsQuery : DisposalPage
 {
     [MaxLength(200)] public string? Search { get; init; }
+    [MaxLength(64)] public string? CategoryCode { get; init; }
+    [MaxLength(64)] public string? AreaCode { get; init; }
+    [MaxLength(64)] public string? DepartmentCode { get; init; }
+    public DeviceCondition? Condition { get; init; }
+    public bool? Selectable { get; init; }
+    public DisposalDeviceSortBy SortBy { get; init; } = DisposalDeviceSortBy.DeviceCode;
+    public SortDirection SortDirection { get; init; } = SortDirection.Asc;
 }
 
 public sealed record DisposalListQuery : DisposalPage
@@ -58,7 +67,7 @@ public sealed record DisposalItem(int LineNo, string DeviceCode, string DeviceNa
     string? ResultReason, string? ResultNotes, string? EligibilityCode);
 
 public sealed record DisposalDeviceOption(string DeviceCode, string Name, string Barcode, string? SerialNumber,
-    string DepartmentCode, string? AreaCode, DeviceCondition Condition);
+    string DepartmentCode, string? AreaCode, DeviceCondition Condition, string CategoryName, DisposalDeviceBlockReason? BlockReason);
 
 public sealed record DisposalEvent(DeviceDisposalEventAction Action, DeviceDisposalStatus? FromStatus,
     DeviceDisposalStatus ToStatus, int VersionAfter, int SubmissionNo, string ActorAccountCode, string ActorFullName,

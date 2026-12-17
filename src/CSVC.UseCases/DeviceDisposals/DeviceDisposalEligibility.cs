@@ -20,8 +20,6 @@ public sealed class DisposalEligibilityFacts
     public bool OperationValid { get; init; }
     public bool ServiceHeld { get; init; }
     public bool ExportGuarded { get; init; }
-    public bool DamagePending { get; init; }
-    public bool RepairOpen { get; init; }
     public bool DamageSessionStartsLater { get; init; }
 }
 
@@ -34,7 +32,16 @@ public sealed class DisposalEligibility
     public Guid DepartmentId { get; init; }
     public Guid? AreaId { get; init; }
     public DeviceCondition Condition { get; init; }
-    public string? Code { get; init; }
+    public DisposalDeviceBlockReason? BlockReason { get; init; }
+
+    public string? Code => BlockReason switch
+    {
+        null => null,
+        DisposalDeviceBlockReason.Disposed => DeviceDisposalEligibility.Disposed,
+        DisposalDeviceBlockReason.HoldLost => DeviceDisposalEligibility.HoldLost,
+        DisposalDeviceBlockReason.Held or DisposalDeviceBlockReason.Exported => DeviceDisposalEligibility.Busy,
+        _ => DeviceDisposalEligibility.Ineligible
+    };
 
     public string? ForItem(DeviceDisposalItem item, bool compareSnapshot) =>
         Code ?? (compareSnapshot && (DepartmentId != item.DepartmentIdSnapshot || AreaId != item.AreaIdSnapshot
@@ -60,12 +67,14 @@ public sealed class DeviceDisposalEligibility(IDeviceDisposalRepository reposito
             DepartmentId = facts.DepartmentId,
             AreaId = facts.AreaId,
             Condition = facts.Condition,
-            Code = facts.DisposedAt.HasValue ? Disposed
-                : facts.Quantity != 1 || !facts.InEquipmentDepartment
-                    || (facts.Condition != DeviceCondition.Good && facts.Condition != DeviceCondition.Damaged) ? Ineligible
-                : !facts.OperationValid && requiresOwner ? HoldLost
-                : !facts.OperationValid || facts.ServiceHeld || facts.ExportGuarded ? Busy
-                : facts.DamagePending || facts.RepairOpen || facts.DamageSessionStartsLater ? Ineligible
+            BlockReason = facts.DisposedAt.HasValue ? DisposalDeviceBlockReason.Disposed
+                : facts.Quantity != 1 ? DisposalDeviceBlockReason.NotReceived
+                : !facts.InEquipmentDepartment ? DisposalDeviceBlockReason.OutsideEquipmentDepartment
+                : facts.Condition != DeviceCondition.Good && facts.Condition != DeviceCondition.Damaged ? DisposalDeviceBlockReason.Missing
+                : !facts.OperationValid && requiresOwner ? DisposalDeviceBlockReason.HoldLost
+                : !facts.OperationValid || facts.ServiceHeld ? DisposalDeviceBlockReason.Held
+                : facts.ExportGuarded ? DisposalDeviceBlockReason.Exported
+                : facts.DamageSessionStartsLater ? DisposalDeviceBlockReason.FutureDamageSession
                 : null
         };
 
@@ -96,6 +105,6 @@ public sealed class DeviceDisposalEligibility(IDeviceDisposalRepository reposito
         HoldLost => "the disposal no longer owns the reservation.",
         Changed => "the custody, area or condition changed after submission.",
         Busy => "an external service operation is still open.",
-        _ => "the device is not in equipment custody, is unavailable, or has unresolved damage or repair work."
+        _ => "the device does not meet the equipment custody, stock or condition requirements."
     };
 }

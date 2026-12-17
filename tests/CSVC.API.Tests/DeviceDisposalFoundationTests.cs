@@ -59,8 +59,10 @@ public sealed class DeviceDisposalFoundationTests
         var forbidden = await Assert.ThrowsAsync<UseCaseException>(() => managerReader.OptionsAsync(new(), default));
         Assert.Equal("DISPOSAL_FORBIDDEN", forbidden.Code);
         var options = await reader.OptionsAsync(new() { Search = "tb-role", PageSize = 1 }, default);
-        Assert.Equal(1, options.TotalCount);
+        Assert.Equal(3, options.TotalCount);
         Assert.Equal(stored.DeviceCode, Assert.Single(options.Items).DeviceCode);
+        var blocked = await reader.OptionsAsync(new() { Selectable = false, Search = busy.DeviceCode }, default);
+        Assert.Equal(DisposalDeviceBlockReason.Held, Assert.Single(blocked.Items).BlockReason);
         Assert.Empty((await reader.OptionsAsync(new() { Search = "%" }, default)).Items);
         var eligibility = await repository.ReadEligibilityAsync([stored.Id, busy.Id], actor.EquipmentDepartmentId, null, now, default);
         Assert.Null(eligibility[stored.Id].Code);

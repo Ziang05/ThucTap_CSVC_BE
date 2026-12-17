@@ -15,6 +15,42 @@ public sealed class DeviceDisposalApiTests
     private const string Root = "/api/v1/device-disposals";
 
     [PostgreSqlFact]
+    public async Task Picker_filters_and_sorts_selectable_and_blocked_devices_before_paging()
+    {
+        await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        await fixture.InDb(async db =>
+        {
+            var first = await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001");
+            var second = await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-002");
+            var area = new CSVC.Core.Areas.Area { Code = "TL-DEPOT", Name = "Kho thiết bị" };
+            var category = new CSVC.Core.DeviceCategories.DeviceCategory { DisplayCode = "TL-CATEGORY", Name = "Thiết bị kiểm thử" };
+            db.AddRange(area, category);
+            first.Name = "Zulu";
+            first.Condition = DeviceCondition.Damaged;
+            first.AreaId = area.Id;
+            first.CategoryId = category.Id;
+            second.Name = "Alpha";
+            await db.SaveChangesAsync();
+        });
+
+        var route = Root + "/options/devices?pageSize=1";
+        var byName = await Read(await fixture.Staff.GetAsync(route + "&sortBy=Name"));
+        Assert.Equal(3, byName.GetProperty("totalCount").GetInt32());
+        Assert.Equal("TB-ROLE-002", byName.GetProperty("items")[0].GetProperty("deviceCode").GetString());
+        var descending = await Read(await fixture.Staff.GetAsync(route + "&sortBy=Name&sortDirection=Desc"));
+        Assert.Equal("TB-ROLE-001", descending.GetProperty("items")[0].GetProperty("deviceCode").GetString());
+        var filtered = await Read(await fixture.Staff.GetAsync(route + "&condition=Damaged&categoryCode=tl-category&areaCode=tl-depot&search=Zulu"));
+        Assert.Equal(1, filtered.GetProperty("totalCount").GetInt32());
+        Assert.Equal("Thiết bị kiểm thử", filtered.GetProperty("items")[0].GetProperty("categoryName").GetString());
+        var excluded = await Read(await fixture.Staff.GetAsync(route + "&condition=Good&areaCode=TL-DEPOT"));
+        Assert.Equal(0, excluded.GetProperty("totalCount").GetInt32());
+        var blocked = await Read(await fixture.Staff.GetAsync(route + "&selectable=false&departmentCode=PB_TARGET"));
+        Assert.Equal(1, blocked.GetProperty("totalCount").GetInt32());
+        Assert.Equal("OutsideEquipmentDepartment", blocked.GetProperty("items")[0].GetProperty("blockReason").GetString());
+        await Expect(await fixture.Staff.GetAsync(route + "&sortBy=999"), HttpStatusCode.BadRequest);
+    }
+
+    [PostgreSqlFact]
     public async Task Draft_commands_preserve_order_audit_scope_and_idempotency()
     {
         await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
@@ -33,7 +69,7 @@ public sealed class DeviceDisposalApiTests
         await Expect(await fixture.ForeignStaff.GetAsync(route), HttpStatusCode.Forbidden, "DISPOSAL_FORBIDDEN");
         await Expect(await fixture.Staff.GetAsync(Root + "/TL-UNKNOWN"), HttpStatusCode.NotFound, "DISPOSAL_NOT_FOUND");
         var options = await Read(await fixture.Staff.GetAsync(Root + "/options/devices?pageSize=1"));
-        Assert.Equal(2, options.GetProperty("totalCount").GetInt32());
+        Assert.Equal(3, options.GetProperty("totalCount").GetInt32());
         Assert.Single(options.GetProperty("items").EnumerateArray());
 
         await Expect(await fixture.Staff.PutAsJsonAsync(route + "/draft",
@@ -80,6 +116,7 @@ public sealed class DeviceDisposalApiTests
         });
         var first = await CreateDraft("TB-ROLE-001");
         var second = await CreateDraft("TB-ROLE-001");
+        var mixed = await CreateDraft("TB-ROLE-002", "TB-ROLE-001");
         var submission = new { requestId = Guid.NewGuid(), version = 1 };
         var winnerRequests = await Task.WhenAll(
             fixture.Staff.PostAsJsonAsync(first + "/submit-draft", submission),
@@ -90,7 +127,6 @@ public sealed class DeviceDisposalApiTests
         await Expect(winnerRequests[firstWon ? 0 : 1], HttpStatusCode.NoContent);
         await Expect(winnerRequests[firstWon ? 1 : 0], HttpStatusCode.Conflict, "DEVICE_BUSY");
 
-        var mixed = await CreateDraft("TB-ROLE-002", "TB-ROLE-001");
         await Expect(await fixture.Staff.PostAsJsonAsync(mixed + "/submit-draft",
             new { requestId = Guid.NewGuid(), version = 1 }), HttpStatusCode.Conflict, "DEVICE_BUSY");
         await fixture.InDb(async db => Assert.Equal("TB-ROLE-001", (await db.DeviceOperationHolds.SingleAsync()).DeviceCode));
@@ -114,7 +150,17 @@ public sealed class DeviceDisposalApiTests
         Assert.All(hiddenHold.EnumerateObject(), property => Assert.Equal(JsonValueKind.Null, property.Value.ValueKind));
 
         var setCode = await Read(await fixture.Staff.GetAsync(Root + "/options/devices?search=TB-ROLE-001"));
-        Assert.Equal(0, setCode.GetProperty("totalCount").GetInt32());
+        Assert.Equal("Held", Assert.Single(setCode.GetProperty("items").EnumerateArray()).GetProperty("blockReason").GetString());
+        await Expect(await fixture.Staff.PostAsJsonAsync(Root, new { requestId = Guid.NewGuid(), deviceCodes = new[] { "TB-ROLE-001" } }),
+            HttpStatusCode.Conflict, "DEVICE_BUSY");
+        var empty = await CreateDraft();
+        await Expect(await fixture.Staff.PutAsJsonAsync(empty + "/draft",
+            new { requestId = Guid.NewGuid(), version = 1, deviceCodes = new[] { "TB-ROLE-002", "TB-ROLE-001" } }),
+            HttpStatusCode.Conflict, "DEVICE_BUSY");
+        Assert.Empty((await Read(await fixture.Staff.GetAsync(empty))).GetProperty("items").EnumerateArray());
+        await Expect(await fixture.Staff.PutAsJsonAsync(loser + "/draft",
+            new { requestId = Guid.NewGuid(), version = 1, reason = "Vẫn giữ dòng cũ", deviceCodes = new[] { "TB-ROLE-001" } }),
+            HttpStatusCode.NoContent);
         var damageOptions = await Read(await fixture.Staff.GetAsync("/api/v1/damage-reports/devices?search=TB-ROLE-001"));
         Assert.False(Assert.Single(damageOptions.GetProperty("items").EnumerateArray()).GetProperty("canReport").GetBoolean());
         await Expect(await fixture.Staff.PostAsJsonAsync("/api/v1/damage-reports", new
@@ -318,6 +364,35 @@ public sealed class DeviceDisposalApiTests
             Assert.Equal(DeviceOperationKind.Loan, hold.OperationKind);
             Assert.Equal(1, (await db.Devices.SingleAsync(x => x.DeviceCode == changed)).Quantity);
         });
+    }
+
+    [PostgreSqlFact]
+    public async Task Open_repair_and_unverified_damage_without_holds_do_not_block_disposal()
+    {
+        await using var f = await EquipmentStaffWorkflowTests.Fixture.CreateAsync(stockInStorage: true);
+        const string deviceCode = "TB-ROLE-001";
+        await Expect(await f.Manager.PostAsJsonAsync("/api/v1/repair-requests", new
+        {
+            requestId = Guid.NewGuid(), title = "Yêu cầu đang mở",
+            lines = new[] { new { deviceCode, description = "Kiểm tra" } }
+        }), HttpStatusCode.Created);
+        await Expect(await f.Staff.PostAsJsonAsync("/api/v1/damage-reports", new
+        {
+            requestId = Guid.NewGuid(), deviceCode, incidentType = "DAMAGE", incidentDescription = "Máy hỏng"
+        }), HttpStatusCode.Created);
+        var options = await Read(await f.Staff.GetAsync($"{Root}/options/devices?search={deviceCode}&selectable=true"));
+        Assert.Equal(JsonValueKind.Null, Assert.Single(options.GetProperty("items").EnumerateArray()).GetProperty("blockReason").ValueKind);
+        var route = await CreateDraft(f, [deviceCode]);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/submit-draft", new { requestId = Guid.NewGuid(), version = 1 }), HttpStatusCode.NoContent);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/approve",
+            new { requestId = Guid.NewGuid(), version = 2, decisionReference = "QD-OPEN" }), HttpStatusCode.NoContent);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/results", new
+        {
+            requestId = Guid.NewGuid(), version = 3,
+            items = new[] { new { deviceCode, resultStatus = "Disposed", performedAt = f.Host.Clock.GetUtcNow(), evidenceReference = "BB-OPEN" } }
+        }), HttpStatusCode.NoContent);
+        var archived = await Read(await f.Staff.GetAsync($"{Root}/options/devices?search={deviceCode}&selectable=false"));
+        Assert.Equal("Disposed", Assert.Single(archived.GetProperty("items").EnumerateArray()).GetProperty("blockReason").GetString());
     }
 
     [PostgreSqlFact]

@@ -8,21 +8,33 @@ public sealed partial class DeviceDisposalService
 {
     public async Task<DisposalDetail> CreateAsync(CreateDisposalRequest request, CancellationToken ct)
     {
-        var code = await writer.CreateAsync(request, async (draft, _, input, token) =>
-            draft.ReplaceDraftItems(await LoadSnapshotsAsync(input.DeviceCodes, token)), ct);
+        var code = await writer.CreateAsync(request, async (draft, actor, input, token) =>
+        {
+            draft.ReplaceDraftItems(await LoadSnapshotsAsync(input.DeviceCodes, token));
+            await RequireDraftDevicesAsync(draft.Items.ToArray(), actor, draft.CreatedAt, token);
+        }, ct);
         return await DetailAsync(code, ct);
     }
 
     public Task SaveDraftAsync(string code, SaveDisposalDraftRequest request, CancellationToken ct) =>
-        writer.ChangeAsync(code, DisposalAction.SaveDraft, request, async (draft, _, input, _, at, token) =>
+        writer.ChangeAsync(code, DisposalAction.SaveDraft, request, async (draft, actor, input, _, at, token) =>
         {
             var snapshots = await LoadSnapshotsAsync(input.DeviceCodes, token);
+            var existingIds = draft.Items.Select(item => item.DeviceId).ToHashSet();
             var before = Snapshot(draft);
             await repository.DeleteDraftItemsAsync(draft, token);
             draft.ReplaceDraftItems(snapshots);
+            await RequireDraftDevicesAsync(draft.Items.Where(item => !existingIds.Contains(item.DeviceId)).ToArray(), actor, at, token);
             draft.SaveDraft(input.Reason, input.Notes, at);
             return new DisposalAuditChange(before, Snapshot(draft));
         }, ct);
+
+    private async Task RequireDraftDevicesAsync(DeviceDisposalItem[] items, DeviceDisposalActor actor, DateTimeOffset at, CancellationToken ct)
+    {
+        if (items.Length == 0) return;
+        await transaction.LockDevicesAsync(items.Select(item => item.DeviceId), ct);
+        await eligibility.RequireAsync(items, actor.EquipmentDepartmentId, null, at, ct);
+    }
 
     public Task CancelAsync(string code, CancelDisposalRequest request, CancellationToken ct) =>
         writer.ChangeAsync(code, DisposalAction.Cancel, request, (draft, _, input, _, at, _) =>

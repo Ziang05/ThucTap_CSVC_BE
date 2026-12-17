@@ -40,7 +40,9 @@ public sealed partial class DeviceDisposalService(IDeviceDisposalRepository repo
         var actor = await access.RequireAsync(ct);
         DeviceDisposalAccess.RequireStaff(actor);
         RequirePage(query);
-        if (query.Search?.Length > 200)
+        if (query.Search?.Length > 200 || query.CategoryCode?.Length > 64 || query.AreaCode?.Length > 64 || query.DepartmentCode?.Length > 64
+            || query.Condition.HasValue && !Enum.IsDefined(query.Condition.Value)
+            || !Enum.IsDefined(query.SortBy) || !Enum.IsDefined(query.SortDirection))
             throw Invalid();
         return await repository.OptionsAsync(query, actor.EquipmentDepartmentId, clock.GetUtcNow(), ct);
     }

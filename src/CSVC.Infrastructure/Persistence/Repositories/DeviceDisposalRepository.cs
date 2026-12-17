@@ -3,7 +3,6 @@ using System.Text.Json;
 using CSVC.Core.DamageReports;
 using CSVC.Core.DeviceDisposals;
 using CSVC.Core.Devices;
-using CSVC.Core.RepairRequests;
 using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.Abstractions.Persistence;
 using CSVC.UseCases.Accounts.DTOs;
@@ -196,7 +195,24 @@ public sealed class DeviceDisposalRepository(CsvcDbContext db, TimeProvider cloc
     public async Task<PagedResult<DisposalDeviceOption>> OptionsAsync(DisposalOptionsQuery query, Guid departmentId,
         DateTimeOffset now, CancellationToken ct)
     {
-        var devices = db.Devices.Where(x => x.DepartmentId == departmentId && x.Quantity == 1 && x.DisposedAt == null);
+        var devices = db.Devices.AsQueryable();
+        if (query.Condition is { } condition)
+            devices = devices.Where(x => x.Condition == condition);
+        if (!string.IsNullOrWhiteSpace(query.CategoryCode))
+        {
+            var code = query.CategoryCode.Trim().ToUpperInvariant();
+            devices = devices.Where(x => db.DeviceCategories.Any(category => category.Id == x.CategoryId && category.DisplayCode == code));
+        }
+        if (!string.IsNullOrWhiteSpace(query.AreaCode))
+        {
+            var code = query.AreaCode.Trim().ToUpperInvariant();
+            devices = devices.Where(x => db.Areas.Any(area => area.Id == x.AreaId && area.Code == code));
+        }
+        if (!string.IsNullOrWhiteSpace(query.DepartmentCode))
+        {
+            var code = query.DepartmentCode.Trim().ToUpperInvariant();
+            devices = devices.Where(x => db.Departments.Any(department => department.Id == x.DepartmentId && department.Code == code));
+        }
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
             var pattern = SearchPattern(query.Search);
@@ -204,18 +220,31 @@ public sealed class DeviceDisposalRepository(CsvcDbContext db, TimeProvider cloc
                 || EF.Functions.ILike(x.Name, pattern, "\\") || EF.Functions.ILike(x.Barcode, pattern, "\\")
                 || x.SerialNumber != null && EF.Functions.ILike(x.SerialNumber, pattern, "\\"));
         }
-        var eligible = Eligibility(devices, departmentId, null, now).Where(x => x.Code == null);
-        var total = await eligible.CountAsync(ct);
-        var items = await (
-            from option in eligible
+        var options = Eligibility(devices, departmentId, null, now);
+        if (query.Selectable is { } selectable)
+            options = options.Where(x => (x.BlockReason == null) == selectable);
+        var total = await options.CountAsync(ct);
+        var candidates = from option in options
             join device in db.Devices on option.DeviceId equals device.Id
             join department in db.Departments on device.DepartmentId equals department.Id
+            join category in db.DeviceCategories on device.CategoryId equals category.Id
             join areaRow in db.Areas on device.AreaId equals (Guid?)areaRow.Id into areas
             from area in areas.DefaultIfEmpty()
-            orderby device.DeviceCode
-            select new DisposalDeviceOption(device.DeviceCode, device.Name, device.Barcode, device.SerialNumber,
-                department.Code, area == null ? null : area.Code, device.Condition))
-            .Skip(Offset(query)).Take(query.PageSize).ToListAsync(ct);
+            select new { device.DeviceCode, device.Name, device.Barcode, device.SerialNumber, DepartmentCode = department.Code,
+                AreaCode = area == null ? null : area.Code, device.Condition, CategoryName = category.Name, option.BlockReason };
+        var descending = query.SortDirection == SortDirection.Desc;
+        var ordered = query.SortBy switch
+        {
+            DisposalDeviceSortBy.Name => descending ? candidates.OrderByDescending(x => x.Name) : candidates.OrderBy(x => x.Name),
+            DisposalDeviceSortBy.Category => descending ? candidates.OrderByDescending(x => x.CategoryName) : candidates.OrderBy(x => x.CategoryName),
+            DisposalDeviceSortBy.Area => descending ? candidates.OrderByDescending(x => x.AreaCode) : candidates.OrderBy(x => x.AreaCode),
+            DisposalDeviceSortBy.Condition => descending ? candidates.OrderByDescending(x => x.Condition) : candidates.OrderBy(x => x.Condition),
+            DisposalDeviceSortBy.Selectable => descending ? candidates.OrderByDescending(x => x.BlockReason != null) : candidates.OrderBy(x => x.BlockReason != null),
+            _ => descending ? candidates.OrderByDescending(x => x.DeviceCode) : candidates.OrderBy(x => x.DeviceCode),
+        };
+        var items = await ordered.ThenBy(x => x.DeviceCode).Skip(Offset(query)).Take(query.PageSize)
+            .Select(x => new DisposalDeviceOption(x.DeviceCode, x.Name, x.Barcode, x.SerialNumber, x.DepartmentCode,
+                x.AreaCode, x.Condition, x.CategoryName, x.BlockReason)).ToListAsync(ct);
         return new(items, total, query.Page, query.PageSize);
     }
 
@@ -245,12 +274,6 @@ public sealed class DeviceDisposalRepository(CsvcDbContext db, TimeProvider cloc
                 : !db.DeviceOperationHolds.Any(h => h.DeviceId == device.Id || h.DeviceCode == device.DeviceCode),
             ServiceHeld = db.Set<ServiceOrderDeviceHold>().Any(h => h.DeviceId == device.Id),
             ExportGuarded = db.Set<ExportDeviceGuard>().Any(h => h.DeviceId == device.Id),
-            DamagePending = db.DamageReports.Any(report => report.DeviceId == device.Id
-                && report.IncidentType == DamageReportIncidentType.Damage && report.Decision == null),
-            RepairOpen = (from line in db.Set<RepairRequestLine>()
-                join request in db.Set<RepairRequest>() on line.RequestId equals request.Id
-                where line.DeviceId == device.Id && !line.Stopped && request.ClosedAt == null
-                select line.Id).Any(),
             DamageSessionStartsLater = db.Set<DeviceDamageSession>().Any(s => s.DeviceId == device.Id && s.ClosedAt == null && s.OpenedAt > now)
         });
         return facts.Select(DeviceDisposalEligibility.Classify(ownerId.HasValue));
