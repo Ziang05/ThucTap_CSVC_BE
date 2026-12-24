@@ -9,6 +9,7 @@ namespace CSVC.UseCases.Materials;
 
 public sealed class MaterialQuery
 {
+    [RegularExpression("^inbound$")] public string? DocumentGroup { get; init; }
     [StringLength(200)] public string? Search { get; init; }
     [StringLength(32)] public string? MaterialCode { get; init; }
     [StringLength(32)] public string? WarehouseCode { get; init; }

@@ -127,6 +127,7 @@ public sealed class MaterialStore(CsvcDbContext db) : IMaterialStore
     {
         var source = db.Set<MaterialDocument>().AsNoTracking().Where(d => actor.Department ? d.TargetDepartmentId == actor.DepartmentId : d.DepartmentId == actor.DepartmentId);
         if (q.Kind is { } kind) source = source.Where(x => x.Kind == kind);
+        if (q.DocumentGroup == "inbound") source = source.Where(x => x.Kind == MaterialDocumentKind.Receipt || x.Kind == MaterialDocumentKind.Adjustment);
         if (q.DocumentStatus is { } status) source = source.Where(x => x.Status == status);
         if (q.From is { } from) source = source.Where(x => x.CreatedAt >= from);
         if (q.To is { } to) source = source.Where(x => x.CreatedAt <= to);
