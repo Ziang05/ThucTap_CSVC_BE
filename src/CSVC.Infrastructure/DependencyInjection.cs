@@ -113,6 +113,7 @@ public static class DependencyInjection
         services.AddScoped<CSVC.UseCases.RepairRequests.IRepairTaskRepository, RepairTaskRepository>();
         services.AddScoped<CSVC.UseCases.RepairRequests.IRepairRequestSearchRepository, RepairRequestSearchRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<CSVC.UseCases.History.IActivityHistoryRepository, ActivityHistoryRepository>();
         services.AddScoped<CSVC.UseCases.Materials.IMaterialStore, MaterialStore>();
         services.AddHealthChecks().AddCheck<DatabaseHealthCheck>(
             "postgresql", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));

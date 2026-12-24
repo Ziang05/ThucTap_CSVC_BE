@@ -95,6 +95,7 @@ public sealed class DeviceListQuery
 
 public sealed class DeviceHistoryQuery
 {
+    [StringLength(64)] public string? ActionCode { get; init; }
     [RegularExpression("(?i)^(DEVICE|RECEIPT|LOAN|TRANSFER|DISPOSAL)$")] public string? EventType { get; init; }
     [StringLength(32)] public string? DeviceCode { get; init; }
     [StringLength(32)] public string? DepartmentCode { get; init; }

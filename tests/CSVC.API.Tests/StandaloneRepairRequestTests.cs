@@ -183,6 +183,13 @@ public sealed class StandaloneRepairRequestTests
         await Post(fixture.Manager, route + "/close", close, HttpStatusCode.NoContent);
         var closed = await fixture.Department.GetFromJsonAsync<JsonElement>(route);
         Assert.NotEqual(JsonValueKind.Null, closed.GetProperty("closedAt").ValueKind);
+        var requestAudit = await fixture.Manager.GetFromJsonAsync<JsonElement>("/api/v1/history/activity/repair-requests");
+        Assert.Contains(requestAudit.GetProperty("items").EnumerateArray(), item => item.GetProperty("actionCode").GetString() == "REPAIR_REQUEST_CLOSED");
+        var taskAudit = await fixture.Manager.GetFromJsonAsync<JsonElement>("/api/v1/history/activity/repair-tasks?actionCode=REPAIR_TASK_ASSIGNED");
+        Assert.Equal(2, taskAudit.GetProperty("totalCount").GetInt32());
+        var assignmentEvent = taskAudit.GetProperty("items")[0].GetProperty("id").GetGuid();
+        var auditDetail = await fixture.Manager.GetFromJsonAsync<JsonElement>($"/api/v1/history/activity/repair-tasks/{assignmentEvent}");
+        Assert.Equal(code, JsonDocument.Parse(auditDetail.GetProperty("afterData").GetString()!).RootElement.GetProperty("requestCode").GetString());
         await fixture.InDb(async db => Assert.Empty(await db.Set<ProcurementRequest>().ToListAsync()));
     }
 

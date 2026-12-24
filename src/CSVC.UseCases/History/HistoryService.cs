@@ -8,8 +8,32 @@ using CSVC.UseCases.History.DTOs;
 
 namespace CSVC.UseCases.History;
 
-public sealed class HistoryService(IUnitOfWork data, ICurrentAccount current, TimeProvider clock) : IHistoryService
+public sealed class HistoryService(IUnitOfWork data, ICurrentAccount current, TimeProvider clock, IActivityHistoryRepository activity) : IHistoryService
 {
+    public async Task<PagedResult<ActivityHistoryDto>> ListActivityAsync(string category, HistoryQuery query, CancellationToken ct)
+    {
+        var actor = await RequireActivityAccessAsync(category, ct);
+        Validate(query);
+        return await activity.ListAsync(category, query, actor.Id, actor.Manager, ct);
+    }
+
+    public async Task<ActivityHistoryDto> GetActivityAsync(string category, Guid id, CancellationToken ct)
+    {
+        var actor = await RequireActivityAccessAsync(category, ct);
+        return await activity.GetAsync(category, id, actor.Id, actor.Manager, ct) ?? throw Missing();
+    }
+
+    public async Task<IReadOnlyList<string>> ActivityActionsAsync(string category, CancellationToken ct)
+    {
+        var actor = await RequireActivityAccessAsync(category, ct);
+        return await activity.ActionsAsync(category, actor.Id, actor.Manager, ct);
+    }
+
+    private async Task<(Guid Id, bool Manager)> RequireActivityAccessAsync(string category, CancellationToken ct)
+    {
+        if (!ActivityHistoryCategories.All.Contains(category)) throw Missing();
+        return await RequireActorAsync(ct, ActivityHistoryCategories.ManagerOnly(category));
+    }
     public async Task<PagedResult<AccountHistoryListItemDto>> ListAccountsAsync(AccountHistoryQuery query, CancellationToken ct)
     {
         await RequireManagerAsync(ct);
@@ -80,7 +104,9 @@ public sealed class HistoryService(IUnitOfWork data, ICurrentAccount current, Ti
             throw new UseCaseException(FailureKind.NotFound, "DEPARTMENT_NOT_FOUND", "Department was not found.");
     }
 
-    private async Task RequireManagerAsync(CancellationToken ct)
+    private async Task RequireManagerAsync(CancellationToken ct) => _ = await RequireActorAsync(ct, true);
+
+    private async Task<(Guid Id, bool Manager)> RequireActorAsync(CancellationToken ct, bool managerOnly)
     {
         if (current.AccountId is not { } id || current.SessionId is not { } sessionId)
             throw new UseCaseException(FailureKind.Unauthorized, "AUTHENTICATION_REQUIRED", "A valid session is required.");
@@ -90,8 +116,10 @@ public sealed class HistoryService(IUnitOfWork data, ICurrentAccount current, Ti
         if (account is null || session is null)
             throw new UseCaseException(FailureKind.Unauthorized, "AUTHENTICATION_REQUIRED", "A valid session is required.");
         var role = await data.Roles.GetByIdAsync(account.RoleId, ct);
-        if (role?.Code != RoleCodes.EquipmentManager)
+        var manager = role?.Code == RoleCodes.EquipmentManager;
+        if (!manager && (managerOnly || role?.Code != RoleCodes.EquipmentStaff))
             throw new UseCaseException(FailureKind.Forbidden, "HISTORY_ACCESS_FORBIDDEN", "Only equipment managers can read history.");
+        return (id, manager);
     }
 
     private static void Validate(HistoryQuery query)

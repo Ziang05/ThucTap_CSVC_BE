@@ -292,6 +292,12 @@ public sealed class DeviceHistoryRepository(CsvcDbContext context) : GenericRepo
     private async Task<PagedResult<DeviceHistoryReadModel>> PageTimelineAsync(Guid? deviceId, DeviceHistoryQuery query, DisposalVisibility visibility, CancellationToken ct)
     {
         var source = TimelineSources(deviceId, visibility);
+        if (!string.IsNullOrWhiteSpace(query.ActionCode))
+        {
+            var action = query.ActionCode.Trim().ToUpperInvariant();
+            var includesDeviceCode = action is "DEVICE_RECEIVED" or "DEVICE_PUT_INTO_USE" or "DEVICE_TRANSFER_COMPLETED" or "DEVICE_RECOVERY_COMPLETED";
+            source = source.Where(x => x.ActionCode == action || (includesDeviceCode && x.ActionCode.StartsWith(action + "_")));
+        }
         if (!string.IsNullOrWhiteSpace(query.EventType)) source = source.Where(x => x.EventType == query.EventType.Trim().ToUpperInvariant());
         if (!string.IsNullOrWhiteSpace(query.DeviceCode)) source = source.Where(x => x.DeviceCode == query.DeviceCode.Trim().ToUpperInvariant());
         if (!string.IsNullOrWhiteSpace(query.DepartmentCode)) source = source.Where(x => x.DepartmentCode == query.DepartmentCode.Trim().ToUpperInvariant());

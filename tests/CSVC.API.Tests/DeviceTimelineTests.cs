@@ -102,6 +102,18 @@ public sealed class DeviceTimelineTests
             + "&fromDate=" + Uri.EscapeDataString(now.AddMinutes(-2).ToString("O")) + "&toDate=" + Uri.EscapeDataString(now.ToString("O")));
         Assert.Equal(1, filtered.GetProperty("totalCount").GetInt32());
         Assert.Equal("MT-TIMELINE", filtered.GetProperty("items")[0].GetProperty("businessCode").GetString());
+        foreach (var route in new[] { detailRoute, "/api/v1/history/devices?deviceCode=TB-TIMELINE" })
+        {
+            var separator = route.Contains('?') ? "&" : "?";
+            var actionPage = await GetPageAsync(client, route + separator + "actionCode=%20loan_created%20&pageSize=1");
+            Assert.Equal(1, actionPage.GetProperty("totalCount").GetInt32());
+            Assert.Equal("LOAN_CREATED", actionPage.GetProperty("items")[0].GetProperty("actionCode").GetString());
+            var nextPage = await GetPageAsync(client, route + separator + "actionCode=LOAN_CREATED&pageSize=1&page=2");
+            Assert.Equal(1, nextPage.GetProperty("totalCount").GetInt32());
+            Assert.Empty(nextPage.GetProperty("items").EnumerateArray());
+            var noMatch = await GetPageAsync(client, route + separator + "actionCode=DEVICE_LOCKED");
+            Assert.Equal(0, noMatch.GetProperty("totalCount").GetInt32());
+        }
         var missing = await GetPageAsync(client, "/api/v1/history/devices?deviceCode=TB-UNKNOWN");
         Assert.Equal(0, missing.GetProperty("totalCount").GetInt32());
     }
