@@ -5,6 +5,9 @@ namespace CSVC.UseCases.History;
 
 public interface IHistoryService
 {
+    Task<PagedResult<ActivityHistoryDto>> ListActivityAsync(string category, HistoryQuery query, CancellationToken ct);
+    Task<ActivityHistoryDto> GetActivityAsync(string category, Guid id, CancellationToken ct);
+    Task<IReadOnlyList<string>> ActivityActionsAsync(string category, CancellationToken ct);
     Task<PagedResult<AccountHistoryListItemDto>> ListAccountsAsync(AccountHistoryQuery query, CancellationToken ct);
     Task<AccountHistoryDetailDto> GetAccountAsync(Guid id, CancellationToken ct);
     Task<PagedResult<AuthHistoryListItemDto>> ListAuthenticationAsync(AuthHistoryQuery query, CancellationToken ct);

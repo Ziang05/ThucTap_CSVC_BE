@@ -13,6 +13,8 @@ using CSVC.UseCases.DamageReports;
 using CSVC.UseCases.ServiceOrders;
 using CSVC.UseCases.ServiceOrders.DTOs;
 using CSVC.UseCases.Settings;
+using CSVC.UseCases.Abstractions;
+using System.Text.Json;
 
 namespace CSVC.UseCases.RepairRequests;
 
@@ -22,7 +24,7 @@ public sealed class RepairRequestService(
     IServiceOrderRepository orders, IServiceOrderService serviceOrders,
     IRepository<ServiceOrderDeviceHold> holds, IRepository<ExportDeviceGuard> exportGuards,
     IUnitOfWork uow, IInventoryTransaction transaction, ICurrentAccount current,
-    IEquipmentDepartmentPolicy equipment, TimeProvider clock)
+    IEquipmentDepartmentPolicy equipment, TimeProvider clock, IRequestContext requestContext)
 {
     public async Task<IReadOnlyList<RepairRequestSummary>> ListAsync(CancellationToken ct)
     {
@@ -189,6 +191,9 @@ public sealed class RepairRequestService(
             {
                 RequestId = request.Id, DeviceId = devices[code].Id, Description = input.Lines[i].Description.Trim()
             }), token);
+            foreach (var device in devices.Values)
+                await AuditAsync(request, device.Id, actor.Id, "REPAIR_REQUEST_CREATED", null,
+                    new { request.Title, device.DeviceCode, description = input.Lines[Array.IndexOf(codes, device.DeviceCode)].Description }, token);
             return request.Code;
         }, ct);
 
@@ -248,6 +253,9 @@ public sealed class RepairRequestService(
                 if (openSession is null) await sessions.AddAsync(session, token);
 
                 var previous = await taskAssignees.FindAsync(x => x.DamageSessionId == session.Id, token);
+                await AuditAsync(request, line.DeviceId, manager.Id, "REPAIR_TASK_ASSIGNED",
+                    new { assignees = previous.Select(x => x.AccountId).OrderBy(x => x).ToArray() },
+                    new { taskId = session.Id, assignees = assigneeIds.OrderBy(x => x).ToArray(), lineId = line.Id }, token);
                 await taskAssignees.DeleteRangeAsync(previous.Where(x => !assigneeIds.Contains(x.AccountId)), token);
                 var previousIds = previous.Select(x => x.AccountId).ToHashSet();
                 await taskAssignees.AddRangeAsync(assigneeIds.Where(id => !previousIds.Contains(id)).Select(id =>
@@ -302,6 +310,8 @@ public sealed class RepairRequestService(
                 Number = history[line.Id].Count + 1
             }, token);
             request.Version++;
+            await AuditAsync(request, line.DeviceId, actor.Id, "REPAIR_TASK_STARTED", null,
+                new { taskId, orderCode = orderDto.DisplayCode, input.Method }, token);
             return orderDto.DisplayCode;
         }, ct);
 
@@ -365,6 +375,9 @@ public sealed class RepairRequestService(
                     Id = Guid.NewGuid(), LineId = lineId, DamageSessionId = session.Id,
                     OrderId = created.Id, Number = history[lineId].Count + 1,
                 }, token);
+                var related = relatedRequests.Single(r => r.Id == selectedLines.Single(l => l.Id == lineId).RequestId);
+                await AuditAsync(related, session.DeviceId, actor.Id, "REPAIR_TASK_STARTED", null,
+                    new { taskId = session.Id, orderCode = order.DisplayCode, saveDraft }, token);
             }
             foreach (var request in relatedRequests) request.Version++;
             return order.DisplayCode;
@@ -394,7 +407,20 @@ public sealed class RepairRequestService(
             request.ClosedById = manager.Id;
             request.CloseReason = string.IsNullOrWhiteSpace(input.Reason) ? null : input.Reason.Trim();
             request.Version++;
+            foreach (var line in requestLines)
+                await AuditAsync(request, line.DeviceId, manager.Id, "REPAIR_REQUEST_CLOSED", null,
+                    new { request.ClosedAt, request.CloseReason, line.Stopped }, token);
             return true;
+        }, ct);
+
+    private Task AuditAsync(RepairRequest request, Guid deviceId, Guid actorId, string action, object? before, object after, CancellationToken ct)
+        => uow.DeviceHistories.AddAsync(new DeviceHistory
+        {
+            DeviceId = deviceId, RequestId = requestContext.RequestId, ActorAccountId = actorId,
+            // A batch shares its request ID; device history keys each action within that request.
+            ActionCode = $"{action}_{deviceId:N}", Outcome = AuditOutcome.Success, OccurredAt = clock.GetUtcNow(),
+            BeforeData = before is null ? null : JsonSerializer.Serialize(before),
+            AfterData = JsonSerializer.Serialize(new { requestCode = request.Code, request.Title, details = after })
         }, ct);
 
     private async Task<bool> IsAssignedElsewhereAsync(DeviceDamageSession session, Guid lineId, CancellationToken ct)

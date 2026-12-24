@@ -11,6 +11,17 @@ namespace CSVC.API.Controllers;
 [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
 public sealed class HistoryController(IHistoryService history, IDeviceService devices) : AuthenticatedApiControllerBase
 {
+    [HttpGet("activity/{category}")]
+    public async Task<ActionResult<PagedResult<ActivityHistoryDto>>> Activity(string category, [FromQuery] HistoryQuery query, CancellationToken ct)
+        => Ok(await history.ListActivityAsync(category, query, ct));
+
+    [HttpGet("activity/{category}/actions")]
+    public async Task<ActionResult<IReadOnlyList<string>>> ActivityActions(string category, CancellationToken ct)
+        => Ok(await history.ActivityActionsAsync(category, ct));
+
+    [HttpGet("activity/{category}/{id:guid}")]
+    public async Task<ActionResult<ActivityHistoryDto>> ActivityItem(string category, Guid id, CancellationToken ct)
+        => Ok(await history.GetActivityAsync(category, id, ct));
     [HttpGet("devices")]
     [ProducesResponseType<PagedResult<DeviceHistoryDto>>(StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<DeviceHistoryDto>>> Devices([FromQuery] DeviceHistoryQuery query, CancellationToken ct)
