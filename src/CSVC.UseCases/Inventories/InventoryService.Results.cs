@@ -109,9 +109,9 @@ public sealed partial class InventoryService
         }
         Row("Original inspectors", "Name", "Items", "First checked at UTC");
         foreach (var inspector in report.Progress.Inspectors) Row(inspector.Person.AccountCode, inspector.Person.Name, inspector.CheckedItems, inspector.FirstCheckedAt.ToString("O"));
-        Row("Corrections: result ID", "Before", "After", "Version", "Editor", "Time UTC", "Reason");
+        Row("Corrections: result ID", "Before", "After", "Version", "Editor", "Time UTC", "Reason", "Device code");
         foreach (var correction in report.Corrections) Row(correction.ResultId, correction.BeforeExists, correction.AfterExists,
-            correction.VersionAfter, correction.ActorName, correction.OccurredAt.ToString("O"), correction.Reason);
+            correction.VersionAfter, correction.ActorName, correction.OccurredAt.ToString("O"), correction.Reason, correction.DeviceCode);
         return Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
     }
     private static string Csv(string value)

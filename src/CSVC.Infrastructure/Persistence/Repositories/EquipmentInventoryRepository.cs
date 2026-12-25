@@ -1,5 +1,4 @@
 using System.Data;
-using System.Linq.Expressions;
 using CSVC.Core.Common;
 using CSVC.Core.Inventories;
 using CSVC.UseCases.Common;
@@ -100,17 +99,24 @@ public sealed class EquipmentInventoryRepository(CsvcDbContext db) : IEquipmentI
         => PageAsync(db.InventoryHistories.AsNoTracking().Where(x => x.SlipId == id).OrderByDescending(x => x.OccurredAt).ThenBy(x => x.Id)
             .Select(x => new InventoryHistoryDto(x.Id, x.TargetKey, x.ActionCode, x.ActorAccountId, x.OccurredAt, x.ReasonCode, x.BeforeData, x.AfterData)), page, size, ct);
 
-    private static readonly Expression<Func<InventoryItemHistory, InventoryItemHistoryDto>> ItemDto = x =>
-        new(x.Id, x.ResultId, x.ActionCode, x.BeforeExists, x.AfterExists, x.VersionBefore, x.VersionAfter,
-            x.ActorAccountId, x.ActorNameSnapshot, x.OccurredAt, x.Reason);
+    private IQueryable<InventoryItemHistoryDto> ItemEvents(IQueryable<InventoryPlanItem> items, bool correctionsOnly)
+    {
+        var events = from h in db.InventoryItemHistories.AsNoTracking()
+                     join r in db.InventoryResults on h.ResultId equals r.Id
+                     join i in items on r.PlanItemId equals i.Id
+                     select new { History = h, i.DeviceCodeSnapshot };
+        var ordered = correctionsOnly
+            ? events.Where(x => x.History.ActionCode == "RESULT_CORRECTED").OrderBy(x => x.History.OccurredAt).ThenBy(x => x.History.Id)
+            : events.OrderByDescending(x => x.History.VersionAfter);
+        return ordered.Select(x => new InventoryItemHistoryDto(x.History.Id, x.History.ResultId, x.History.ActionCode,
+            x.History.BeforeExists, x.History.AfterExists, x.History.VersionBefore, x.History.VersionAfter, x.History.ActorAccountId,
+            x.History.ActorNameSnapshot, x.History.OccurredAt, x.History.Reason, x.DeviceCodeSnapshot));
+    }
+
     public Task<PagedResult<InventoryItemHistoryDto>> ItemHistoryAsync(Guid itemId, int page, int size, CancellationToken ct)
-        => PageAsync((from h in db.InventoryItemHistories.AsNoTracking() join r in db.InventoryResults on h.ResultId equals r.Id
-            where r.PlanItemId == itemId orderby h.VersionAfter descending select h).Select(ItemDto), page, size, ct);
+        => PageAsync(ItemEvents(db.InventoryPlanItems.Where(i => i.Id == itemId), correctionsOnly: false), page, size, ct);
     public async Task<IReadOnlyList<InventoryItemHistoryDto>> CorrectionsAsync(Guid revisionId, CancellationToken ct)
-        => await (from h in db.InventoryItemHistories.AsNoTracking() join r in db.InventoryResults on h.ResultId equals r.Id
-            join i in db.InventoryPlanItems on r.PlanItemId equals i.Id
-            where i.RevisionId == revisionId && h.ActionCode == "RESULT_CORRECTED"
-            orderby h.OccurredAt, h.Id select h).Select(ItemDto).ToListAsync(ct);
+        => await ItemEvents(db.InventoryPlanItems.Where(i => i.RevisionId == revisionId), correctionsOnly: true).ToListAsync(ct);
 
     public async Task<IReadOnlyList<InventorySlip>> DueAsync(DateTimeOffset now, CancellationToken ct)
     {

@@ -140,6 +140,52 @@ public sealed class InventoryApiTests
     }
 
     [PostgreSqlFact]
+    public async Task Draft_and_official_reports_link_each_correction_to_its_device_code()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var slip = await f.Start();
+        var route = Route(slip.Plan.SlipId);
+        var first = slip.Plan.Items[0];
+        var second = slip.Plan.Items[1];
+        foreach (var item in slip.Plan.Items)
+            await Expect(await f.Staff.PostAsJsonAsync(route + $"/items/{item.Id}/results", Record()), HttpStatusCode.OK);
+
+        await Expect(await f.Editor.PatchAsJsonAsync(route + $"/items/{first.Id}/result", Correction(0)), HttpStatusCode.OK);
+        await Expect(await f.Editor.PatchAsJsonAsync(route + $"/items/{second.Id}/result", Correction(0)), HttpStatusCode.OK);
+        await Expect(await f.Editor.PatchAsJsonAsync(route + $"/items/{first.Id}/result", Correction(1, true)), HttpStatusCode.OK);
+
+        var expected = new List<InventoryItemHistoryDto>();
+        foreach (var item in slip.Plan.Items)
+        {
+            var history = await Body<CSVC.UseCases.Common.PagedResult<InventoryItemHistoryDto>>(
+                await f.Manager.GetAsync(route + $"/items/{item.Id}/history"));
+            Assert.All(history.Items, entry => Assert.Equal(item.DeviceCode, entry.DeviceCode));
+            expected.AddRange(history.Items.Where(entry => entry.ActionCode == "RESULT_CORRECTED"));
+        }
+        Assert.Equal(3, expected.Count);
+
+        async Task VerifyReport(string status)
+        {
+            var report = await Body<InventoryReportDto>(await f.Manager.GetAsync(route + "/report"));
+            Assert.Equal(status, report.DocumentStatus);
+            Assert.Equal(expected.OrderBy(x => x.Id), report.Corrections.OrderBy(x => x.Id));
+            var csv = await f.Manager.GetStringAsync(route + "/report.csv");
+            var rows = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            Assert.EndsWith("\"Device code\"", rows[^4]);
+            foreach (var entry in expected)
+            {
+                var row = Assert.Single(rows.TakeLast(3), line => line.StartsWith($"\"{entry.ResultId}\",", StringComparison.Ordinal)
+                    && line.Split(',')[3] == $"\"{entry.VersionAfter}\"");
+                Assert.EndsWith($",\"{entry.DeviceCode}\"", row);
+            }
+        }
+
+        await VerifyReport("DRAFT");
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Complete(slip.Plan.Version, 5)), HttpStatusCode.OK);
+        await VerifyReport("OFFICIAL");
+    }
+
+    [PostgreSqlFact]
     public async Task Draft_edits_ownership_empty_draft_cancellation_and_versions_are_enforced()
     {
         await using var f = await Fixture.CreateAsync();

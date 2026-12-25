@@ -96,7 +96,7 @@ public sealed record InventoryHistoryDto(Guid Id, string TargetKey, string Actio
     DateTimeOffset OccurredAt, string? ReasonCode, string? BeforeData, string? AfterData);
 public sealed record InventoryItemHistoryDto(Guid Id, Guid ResultId, string ActionCode, bool? BeforeExists,
     bool AfterExists, int? VersionBefore, int VersionAfter, Guid ActorAccountId, string ActorName,
-    DateTimeOffset OccurredAt, string? Reason);
+    DateTimeOffset OccurredAt, string? Reason, string DeviceCode);
 public sealed record InventoryPolicyDto(int MinimumNoticeDays, int Version, Guid? UpdatedByAccountId, DateTimeOffset UpdatedAt);
 public sealed record InventoryPolicyHistoryDto(int PreviousDays, int NewDays, Guid ChangedByAccountId, DateTimeOffset ChangedAt, string Reason);
 public sealed record InventoryNotificationDto(Guid Id, Guid SlipId, Guid RevisionId, string EventType,

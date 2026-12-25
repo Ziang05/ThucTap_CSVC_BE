@@ -60,6 +60,8 @@ Base path: `/api/v1/inventory-slips`; `{id}`, `{revisionId}`, `{itemId}` là UUI
 | 15 | `GET /{id}/report` JSON DRAFT/OFFICIAL; `GET /{id}/report.csv` UTF-8 BOM, chống CSV formula injection. |
 | 16 | `PATCH /{id}/items/{itemId}/result` sửa Có↔Không có version/lý do/idempotency. |
 
+Mỗi lần sửa trong `corrections` của biên bản tạm và chính thức có `deviceCode` lấy từ mã thiết bị trong phiên bản kế hoạch đã kiểm. Lịch sử từng thiết bị cũng trả trường này. CSV giữ `Corrections: result ID` và thêm cột `Device code` cuối mỗi dòng sửa.
+
 Endpoint policy: `GET/PUT /api/v1/inventory-notice-policy`, `GET /api/v1/inventory-notice-policy/history`.
 Inbox: `GET /api/v1/inventory-notifications`, `POST /api/v1/inventory-notifications/{id}/read`.
 Các endpoint danh sách/lịch sử dùng page mặc định 1, pageSize 20, tối đa 100. Read chỉ đánh dấu đã đọc, không phải ACK/xác nhận kiểm kê.
