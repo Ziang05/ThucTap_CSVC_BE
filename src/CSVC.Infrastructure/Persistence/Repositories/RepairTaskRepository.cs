@@ -80,7 +80,8 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             let awaitingReturn = activeOrders.Any(item => item.SessionId == session.Id && item.AwaitingReturn)
             let requestClosed = request.ClosedAt != null
             let stopped = line != null && line.Stopped
-            let completed = session.ClosedAt != null || latestResult == ServiceItemStatus.Completed
+            // A new request can close a previous session without resolving its failed repair.
+            let completed = latestResult == ServiceItemStatus.Completed || session.ClosedAt != null && !requestClosed
             let inProgress = activeOrders.Any(item => item.SessionId == session.Id && item.Result == ServiceItemStatus.InProgress)
             let pendingApproval = activeOrders.Any(item => item.SessionId == session.Id && item.Status == ServiceWorkflowStatus.PendingApproval)
             let hasDraft = activeOrders.Any(item => item.SessionId == session.Id && item.Status == ServiceWorkflowStatus.Created)

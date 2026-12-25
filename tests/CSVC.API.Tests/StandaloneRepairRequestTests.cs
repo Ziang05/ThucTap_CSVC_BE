@@ -364,6 +364,87 @@ public sealed class StandaloneRepairRequestTests
         Assert.True(closed.GetProperty("lines")[0].GetProperty("stopped").GetBoolean());
     }
 
+    [PostgreSqlTheory]
+    [InlineData("Failed")]
+    [InlineData("NotExecuted")]
+    [InlineData("Stopped")]
+    public async Task New_request_after_unsuccessful_repair_keeps_the_previous_task_and_starts_fresh(string outcome)
+    {
+        await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        const string deviceCode = "TB-ROLE-003";
+        await fixture.InDb(async db =>
+        {
+            var teammate = await db.Accounts.SingleAsync(x => x.AccountCode == "TK_FOREIGN");
+            var department = (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001")).DepartmentId;
+            (await db.UserProfiles.SingleAsync(x => x.Id == teammate.UserProfileId)).DepartmentId = department;
+            await db.SaveChangesAsync();
+        });
+        var report = await Post(fixture.Manager, "/api/v1/damage-reports", new
+        {
+            requestId = Guid.NewGuid(), deviceCode, incidentType = "DAMAGE", incidentDescription = "Power failure"
+        }, HttpStatusCode.Created);
+        var verified = await Post(fixture.Manager, "/api/v1/damage-reports/" + report.GetProperty("reportCode").GetString() + "/verify",
+            new { requestId = Guid.NewGuid(), expectedVersion = 1, outcome = "ConfirmedDamaged", reason = "Verified" });
+
+        async Task<JsonElement> CreateAndAssign(string assigneeCode)
+        {
+            var created = await Post(fixture.Department, Requests, new
+            {
+                requestId = Guid.NewGuid(), title = "Repair device", lines = new[] { new { deviceCode, description = "No power" } }
+            }, HttpStatusCode.Created);
+            var route = Requests + "/" + created.GetProperty("code").GetString();
+            var detail = await fixture.Manager.GetFromJsonAsync<JsonElement>(route);
+            await Post(fixture.Manager, route + "/assignments", new
+            {
+                version = detail.GetProperty("version").GetInt32(), assigneeCode,
+                lineIds = new[] { detail.GetProperty("lines")[0].GetProperty("id").GetGuid() }
+            }, HttpStatusCode.NoContent);
+            return await fixture.Manager.GetFromJsonAsync<JsonElement>(route);
+        }
+
+        var first = await CreateAndAssign("TK_STAFF");
+        var firstRoute = Requests + "/" + first.GetProperty("code").GetString();
+        var line = first.GetProperty("lines")[0];
+        var oldId = line.GetProperty("task").GetProperty("id").GetGuid();
+        Assert.Equal(verified.GetProperty("damageSessionId").GetGuid(), oldId);
+        if (outcome != "Stopped")
+        {
+            var attempt = await Post(fixture.Staff, firstRoute + "/tasks/" + oldId + "/attempts",
+                new { requestId = Guid.NewGuid(), method = "OnSite" });
+            var orderRoute = Orders + "/" + attempt.GetProperty("orderCode").GetString();
+            var order = await fixture.Staff.GetFromJsonAsync<JsonElement>(orderRoute);
+            await Post(fixture.Staff, orderRoute + "/results", Result(order, outcome), HttpStatusCode.NoContent);
+        }
+        var current = await fixture.Manager.GetFromJsonAsync<JsonElement>(firstRoute);
+        await Post(fixture.Manager, firstRoute + "/close", new
+        {
+            version = current.GetProperty("version").GetInt32(), reason = "End this request",
+            stopLineIds = outcome == "Stopped" ? new[] { line.GetProperty("id").GetGuid() } : Array.Empty<Guid>()
+        }, HttpStatusCode.NoContent);
+
+        var second = await CreateAndAssign("TK_FOREIGN");
+        var newId = second.GetProperty("lines")[0].GetProperty("task").GetProperty("id").GetGuid();
+        Assert.NotEqual(oldId, newId);
+        var oldLine = (await fixture.Staff.GetFromJsonAsync<JsonElement>(firstRoute)).GetProperty("lines")[0];
+        Assert.Equal(oldId, oldLine.GetProperty("task").GetProperty("id").GetGuid());
+        Assert.Equal("TK_STAFF", oldLine.GetProperty("task").GetProperty("assigneeCode").GetString());
+        var oldTasks = await fixture.Staff.GetFromJsonAsync<JsonElement>(Requests + "/tasks");
+        var oldRow = Assert.Single(oldTasks.GetProperty("items").EnumerateArray());
+        Assert.Equal(outcome, oldRow.GetProperty("status").GetString());
+        Assert.Equal(outcome == "Stopped" ? 0 : 1, oldRow.GetProperty("orders").GetArrayLength());
+        var newTasks = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(Requests + "/tasks?openOnly=true");
+        var newRow = Assert.Single(newTasks.GetProperty("items").EnumerateArray());
+        Assert.Equal(newId, newRow.GetProperty("id").GetGuid());
+        Assert.Equal("Assigned", newRow.GetProperty("status").GetString());
+        Assert.True(newRow.GetProperty("canCreateRepair").GetBoolean());
+        Assert.Empty(newRow.GetProperty("orders").EnumerateArray());
+        await fixture.InDb(async db =>
+        {
+            Assert.Equal(newId, (await db.Set<DeviceDamageSession>().SingleAsync(x => x.ClosedAt == null)).Id);
+            Assert.Equal(DeviceCondition.Damaged, (await db.Devices.SingleAsync(x => x.DeviceCode == deviceCode)).Condition);
+        });
+    }
+
     [PostgreSqlFact]
     public async Task Draft_requires_a_common_assignee_but_can_be_handed_over_as_a_whole()
     {

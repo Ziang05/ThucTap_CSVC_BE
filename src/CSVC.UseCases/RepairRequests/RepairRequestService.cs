@@ -229,11 +229,8 @@ public sealed class RepairRequestService(
                 var device = await uow.Devices.GetByIdAsync(line.DeviceId, token) ?? throw Missing();
                 DeviceLifecycle.RequireNotDisposed(device.DisposedAt);
                 var openSession = await damageSessions.FindOpenAsync(line.DeviceId, token);
-                var session = openSession ?? new DeviceDamageSession
-                {
-                    DeviceId = line.DeviceId, OpenedAt = now, OpenedByAccountId = manager.Id
-                };
-                if (await sessions.ExistsAsync(x => x.RepairRequestLineId == line.Id && x.Id != session.Id, token))
+                var openSessionId = openSession?.Id;
+                if (await sessions.ExistsAsync(x => x.RepairRequestLineId == line.Id && x.Id != openSessionId, token))
                     throw Conflict("This line already belongs to another damage session.");
                 var existingAssignment = openSession?.RepairRequestLineId == line.Id;
                 if (!existingAssignment)
@@ -244,8 +241,21 @@ public sealed class RepairRequestService(
                         throw Conflict("The damage session is already assigned on another open request.");
                     if (openSession is not null && await damageSessions.HasActiveRepairAsync(openSession.Id, token))
                         throw Conflict("Finish the active repair for this damage session before assigning it.");
-                    session.RepairAssignedByAccountId = manager.Id;
+                    if (openSession?.RepairRequestLineId is not null)
+                    {
+                        // Keep the closed request's task, team and orders together. Only one session may be open per device.
+                        openSession.ClosedAt = now;
+                        openSession.ClosedByAccountId = manager.Id;
+                        openSession.Version++;
+                        await uow.CommitAsync(token);
+                        openSession = null;
+                    }
                 }
+                var session = openSession ?? new DeviceDamageSession
+                {
+                    DeviceId = line.DeviceId, OpenedAt = now, OpenedByAccountId = manager.Id
+                };
+                if (!existingAssignment) session.RepairAssignedByAccountId = manager.Id;
                 if (openSession is not null) session.Version++;
 
                 session.RepairRequestLineId = line.Id;
