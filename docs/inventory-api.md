@@ -67,6 +67,7 @@ Mỗi lần sửa trong `corrections` của biên bản tạm và chính thức 
 Endpoint policy: `GET/PUT /api/v1/inventory-notice-policy`, `GET /api/v1/inventory-notice-policy/history`.
 Inbox: `GET /api/v1/inventory-notifications`, `POST /api/v1/inventory-notifications/{id}/read`.
 Các endpoint danh sách/lịch sử dùng page mặc định 1, pageSize 20, tối đa 100. Read chỉ đánh dấu đã đọc, không phải ACK/xác nhận kiểm kê.
+Mỗi thông báo có `canOpenSlip` tính theo quyền hiện tại và trạng thái phiếu. Chỉ cho mở từ thông báo khi kế hoạch đã công bố và phiếu còn trong giai đoạn chuẩn bị. Các thông báo cũ vẫn đọc được. Không dùng `planUrl` trong dữ liệu lịch sử để quyết định hiển thị liên kết.
 
 ## Ví dụ request
 

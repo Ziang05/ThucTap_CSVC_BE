@@ -30,7 +30,8 @@ public sealed partial class InventoryService
     }
     public async Task<PagedResult<InventoryNotificationDto>> NotificationsAsync(int page, int pageSize, CancellationToken ct)
     {
-        var actor = await ActorAsync(ct); Page(page, pageSize); return await repo.InboxAsync(actor.Id, page, pageSize, ct);
+        var actor = await ActorAsync(ct); Page(page, pageSize);
+        return await repo.InboxAsync(actor.Id, actor.IsEquipment ? null : actor.DepartmentId, page, pageSize, ct);
     }
     public async Task MarkReadAsync(Guid id, CancellationToken ct)
         => await transaction.ExecuteAsync(async token =>

@@ -130,10 +130,15 @@ public sealed class EquipmentInventoryRepository(CsvcDbContext db) : IEquipmentI
     }
     public Task<bool> NoticeExistsAsync(string key, CancellationToken ct)
         => db.InventoryNotifications.AnyAsync(x => x.EventKey == key, ct);
-    public Task<PagedResult<InventoryNotificationDto>> InboxAsync(Guid accountId, int page, int size, CancellationToken ct)
-        => PageAsync(db.InventoryNotifications.AsNoTracking().Where(x => x.RecipientAccountId == accountId)
-            .OrderByDescending(x => x.PublishedAt).ThenBy(x => x.Id).Select(x => new InventoryNotificationDto(x.Id,
-                x.SlipId, x.RevisionId, x.EventType, x.PayloadSnapshot, x.PublishedAt, x.ReadAt)), page, size, ct);
+    public Task<PagedResult<InventoryNotificationDto>> InboxAsync(Guid accountId, Guid? departmentScope, int page, int size, CancellationToken ct)
+        => PageAsync(from notice in db.InventoryNotifications.AsNoTracking()
+            join slip in db.InventorySlips on notice.SlipId equals slip.Id
+            where notice.RecipientAccountId == accountId
+            orderby notice.PublishedAt descending, notice.Id
+            select new InventoryNotificationDto(notice.Id, notice.SlipId, notice.RevisionId, notice.EventType,
+                notice.PayloadSnapshot, notice.PublishedAt, notice.ReadAt,
+                slip.Status == InventoryStates.Preparing && (departmentScope == null || slip.DepartmentId == departmentScope)
+                    && slip.Revisions.Any(r => r.Status == InventoryStates.Published)), page, size, ct);
     public Task<PagedResult<InventoryPolicyHistoryDto>> PolicyHistoryAsync(int page, int size, CancellationToken ct)
         => PageAsync(db.Set<InventoryNoticePolicyHistory>().AsNoTracking().OrderByDescending(x => x.ChangedAt).ThenBy(x => x.Id)
             .Select(x => new InventoryPolicyHistoryDto(x.PreviousDays, x.NewDays, x.ChangedByAccountId, x.ChangedAt, x.Reason)), page, size, ct);

@@ -19,6 +19,10 @@ namespace CSVC.API.Tests;
 
 public sealed class InventoryApiTests
 {
+    private static async Task<IReadOnlyList<InventoryNotificationDto>> Inbox(HttpClient client)
+        => (await Body<CSVC.UseCases.Common.PagedResult<InventoryNotificationDto>>(
+            await client.GetAsync("/api/v1/inventory-notifications"))).Items;
+
     private const string Root = "/api/v1/inventory-slips";
     private static string Route(Guid id) => $"{Root}/{id}";
     private static InventoryCommand Command(int version) => new() { RequestId = Guid.NewGuid(), ExpectedVersion = version };
@@ -88,6 +92,9 @@ public sealed class InventoryApiTests
         var id = slip.Plan.SlipId; var route = Route(id);
         await Expect(await f.Pb.GetAsync(route), HttpStatusCode.NotFound);
         slip = await f.Publish(slip);
+        var publishedNotice = Assert.Single(await Inbox(f.Pb));
+        Assert.True(publishedNotice.CanOpenSlip);
+        Assert.Empty(await Inbox(f.Other));
         var preview = await f.Pb.GetFromJsonAsync<JsonElement>(route);
         Assert.Equal(2, preview.GetProperty("items").GetArrayLength());
         foreach (var property in new[] { "results", "progress", "revisions", "checkedBy", "inspectors" }) Assert.False(preview.TryGetProperty(property, out _));
@@ -97,6 +104,7 @@ public sealed class InventoryApiTests
         f.Host.Clock.Advance(TimeSpan.FromDays(4));
         slip = await Body<InventorySlipDto>(await f.Staff.PostAsJsonAsync(route + "/start", Command(1)));
         Assert.Empty(slip.Progress.Inspectors);
+        Assert.False(Assert.Single(await Inbox(f.Pb), x => x.Id == publishedNotice.Id).CanOpenSlip);
         await Expect(await f.Pb.GetAsync(route), HttpStatusCode.NotFound);
         var item = slip.Plan.Items[0].Id; var first = Record();
         var initial = await Body<InventoryResultDto>(await f.Staff.PostAsJsonAsync(route + $"/items/{item}/results", first));
@@ -118,6 +126,7 @@ public sealed class InventoryApiTests
         var complete = Complete(2, 3);
         slip = await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", complete));
         Assert.Equal("COMPLETED", slip.Plan.Status); Assert.Equal(2, slip.Progress.Inspectors.Count);
+        Assert.False(Assert.Single(await Inbox(f.Pb), x => x.Id == publishedNotice.Id).CanOpenSlip);
         await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", complete));
         await Expect(await f.Editor.PatchAsJsonAsync(route + $"/items/{item}/result", Correction(1, true)), HttpStatusCode.Conflict, "INVENTORY_COMPLETED");
         await Expect(await f.Staff.PostAsJsonAsync(route + $"/items/{item}/results", Record()), HttpStatusCode.Conflict, "INVENTORY_COMPLETED");
@@ -431,9 +440,10 @@ public sealed class InventoryApiTests
             var service = scope.ServiceProvider.GetRequiredService<IInventoryService>();
             Assert.Equal(1, await service.RemindAsync(default)); Assert.Equal(0, await service.RemindAsync(default));
         }
-        var inbox = await f.Pb.GetFromJsonAsync<JsonElement>("/api/v1/inventory-notifications");
-        Assert.Equal(2, inbox.GetProperty("totalCount").GetInt32());
-        var notice = inbox.GetProperty("items")[0].GetProperty("id").GetGuid();
+        var inbox = await Inbox(f.Pb);
+        Assert.Equal(2, inbox.Count);
+        Assert.All(inbox, item => Assert.True(item.CanOpenSlip));
+        var notice = inbox[0].Id;
         await Expect(await f.Other.PostAsync($"/api/v1/inventory-notifications/{notice}/read", null), HttpStatusCode.NotFound);
         await Expect(await f.Pb.PostAsync($"/api/v1/inventory-notifications/{notice}/read", null), HttpStatusCode.NoContent);
         await Expect(await f.Pb.PostAsync($"/api/v1/inventory-notifications/{notice}/read", null), HttpStatusCode.NoContent);
@@ -442,6 +452,10 @@ public sealed class InventoryApiTests
         await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/cancel", cancel));
         await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/cancel", cancel));
         await f.InDb(async db => { Assert.Equal(3, await db.InventoryNotifications.CountAsync()); Assert.Single(await db.InventoryNotifications.Where(x => x.EventType == "PLAN_CANCELED").ToListAsync()); });
+        var canceled = await Inbox(f.Pb);
+        Assert.Equal(3, canceled.Count);
+        Assert.All(canceled, item => Assert.False(item.CanOpenSlip));
+        Assert.NotNull(Assert.Single(canceled, item => item.Id == notice).ReadAt);
         await Expect(await f.Pb.GetAsync(route + "/plan"), HttpStatusCode.NotFound);
     }
 

@@ -100,7 +100,7 @@ public sealed record InventoryItemHistoryDto(Guid Id, Guid ResultId, string Acti
 public sealed record InventoryPolicyDto(int MinimumNoticeDays, int Version, Guid? UpdatedByAccountId, DateTimeOffset UpdatedAt);
 public sealed record InventoryPolicyHistoryDto(int PreviousDays, int NewDays, Guid ChangedByAccountId, DateTimeOffset ChangedAt, string Reason);
 public sealed record InventoryNotificationDto(Guid Id, Guid SlipId, Guid RevisionId, string EventType,
-    string PayloadSnapshot, DateTimeOffset PublishedAt, DateTimeOffset? ReadAt);
+    string PayloadSnapshot, DateTimeOffset PublishedAt, DateTimeOffset? ReadAt, bool CanOpenSlip);
 
 public interface IInventoryService
 {
@@ -149,6 +149,6 @@ public interface IEquipmentInventoryRepository
     Task<IReadOnlyList<InventorySlip>> DueAsync(DateTimeOffset now, CancellationToken ct);
     Task<bool> NoticeExistsAsync(string key, CancellationToken ct);
     void ReplaceDraft(InventoryPlanRevision revision, IReadOnlyList<InventoryPlanItem> items, IReadOnlyList<InventoryRevisionAssignee> assignees);
-    Task<PagedResult<InventoryNotificationDto>> InboxAsync(Guid accountId, int page, int size, CancellationToken ct);
+    Task<PagedResult<InventoryNotificationDto>> InboxAsync(Guid accountId, Guid? departmentScope, int page, int size, CancellationToken ct);
     Task<PagedResult<InventoryPolicyHistoryDto>> PolicyHistoryAsync(int page, int size, CancellationToken ct);
 }
