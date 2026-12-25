@@ -70,7 +70,7 @@ public sealed class RepairRequestService(
         if (actor.Role == RoleCodes.EquipmentStaff) throw Forbidden();
         var term = search?.Trim().ToUpperInvariant() ?? "";
         var devices = await uow.Devices.FindAsync(x => x.DepartmentId == actor.DepartmentId
-            && x.Quantity == 1 && x.Status == EntityStatus.Active
+            && x.Quantity == 1 && x.Status == EntityStatus.Active && x.Condition != DeviceCondition.Missing
             && (x.DeviceCode.Contains(term) || x.Name.ToUpper().Contains(term)), ct);
         var held = await uow.DeviceOperationHolds.FindDisposalHoldsAsync(devices.Select(x => x.Id).ToArray(), ct);
         return devices.Where(x => !held.Contains(x.Id)).OrderBy(x => x.DeviceCode).Take(100)
@@ -180,6 +180,10 @@ public sealed class RepairRequestService(
                     throw Conflict("The request identifier was already used.");
                 return previous.Code;
             }
+            var missingCodes = codes.Where(code => devices[code].Condition == DeviceCondition.Missing).ToArray();
+            if (missingCodes.Length > 0)
+                throw new UseCaseException(FailureKind.Conflict, "REPAIR_DEVICE_MISSING",
+                    $"Hãy bỏ thiết bị thất lạc ({string.Join(", ", missingCodes)}) khỏi yêu cầu sửa chữa rồi gửi lại.");
             await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync(devices.Values.Select(x => x.Id).ToArray(), token);
             var request = new RepairRequest
             {

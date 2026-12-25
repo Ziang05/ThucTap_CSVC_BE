@@ -207,6 +207,45 @@ public sealed class StandaloneRepairRequestTests
     }
 
     [PostgreSqlFact]
+    public async Task Missing_device_is_hidden_and_rejects_the_entire_repair_request_until_recovered()
+    {
+        await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        const string code = "TB-ROLE-001";
+        var options = Requests + "/devices?search=" + code;
+        Assert.Single((await fixture.Manager.GetFromJsonAsync<JsonElement>(options)).EnumerateArray());
+        async Task SetCondition(DeviceCondition condition) => await fixture.InDb(async db =>
+        {
+            (await db.Devices.SingleAsync(x => x.DeviceCode == code)).Condition = condition;
+            await db.SaveChangesAsync();
+        });
+
+        await SetCondition(DeviceCondition.Missing);
+        Assert.Empty((await fixture.Manager.GetFromJsonAsync<JsonElement>(options)).EnumerateArray());
+        var available = await fixture.Manager.GetFromJsonAsync<JsonElement>(Requests + "/devices");
+        Assert.Equal("TB-ROLE-002", Assert.Single(available.EnumerateArray()).GetProperty("code").GetString());
+
+        var request = new
+        {
+            requestId = Guid.NewGuid(), title = "Check equipment",
+            lines = new[] { "TB-ROLE-002", code }.Select(deviceCode => new { deviceCode, description = "Check power" })
+        };
+        using var response = await fixture.Manager.PostAsJsonAsync(Requests, request);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("REPAIR_DEVICE_MISSING", error.GetProperty("code").GetString());
+        Assert.Contains(code, error.GetProperty("detail").GetString());
+        Assert.Empty((await fixture.Manager.GetFromJsonAsync<JsonElement>(Requests)).EnumerateArray());
+
+        await SetCondition(DeviceCondition.Damaged);
+        Assert.Single((await fixture.Manager.GetFromJsonAsync<JsonElement>(options)).EnumerateArray());
+        var created = await Post(fixture.Manager, Requests, request, HttpStatusCode.Created);
+        await SetCondition(DeviceCondition.Missing);
+        var replay = await Post(fixture.Manager, Requests, request, HttpStatusCode.Created);
+        Assert.Equal(created.GetProperty("code").GetString(), replay.GetProperty("code").GetString());
+        await Post(fixture.Manager, Requests, request with { requestId = Guid.NewGuid() }, HttpStatusCode.Conflict);
+    }
+
+    [PostgreSqlFact]
     public async Task Manager_creates_task_without_verification_and_staff_completes_when_no_fault_is_found()
     {
         await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
