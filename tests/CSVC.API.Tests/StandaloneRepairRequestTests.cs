@@ -365,6 +365,58 @@ public sealed class StandaloneRepairRequestTests
     }
 
     [PostgreSqlFact]
+    public async Task Draft_requires_a_common_assignee_but_can_be_handed_over_as_a_whole()
+    {
+        await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();
+        await fixture.InDb(async db =>
+        {
+            var teammate = await db.Accounts.SingleAsync(x => x.AccountCode == "TK_FOREIGN");
+            var department = (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-001")).DepartmentId;
+            (await db.UserProfiles.SingleAsync(x => x.Id == teammate.UserProfileId)).DepartmentId = department;
+            await db.SaveChangesAsync();
+        });
+        var created = await Post(fixture.Manager, Requests, new
+        {
+            requestId = Guid.NewGuid(), title = "Repair two devices",
+            lines = new[] { "TB-ROLE-001", "TB-ROLE-002" }.Select(deviceCode => new { deviceCode, description = "Check device" })
+        }, HttpStatusCode.Created);
+        var route = Requests + "/" + created.GetProperty("code").GetString();
+        var detail = await fixture.Manager.GetFromJsonAsync<JsonElement>(route);
+        var lineIds = detail.GetProperty("lines").EnumerateArray().Select(line => line.GetProperty("id").GetGuid()).ToArray();
+        await Post(fixture.Manager, route + "/assignments", new
+        {
+            version = detail.GetProperty("version").GetInt32(), lineIds, assigneeCode = "TK_STAFF"
+        }, HttpStatusCode.NoContent);
+        detail = await fixture.Staff.GetFromJsonAsync<JsonElement>(route);
+        var draft = await Post(fixture.Staff, Requests + "/tasks/drafts", new
+        {
+            requestId = Guid.NewGuid(), orderType = "Repair",
+            items = detail.GetProperty("lines").EnumerateArray().Select(line => new
+            {
+                deviceCode = line.GetProperty("deviceCode").GetString(), executionMethod = "OnSite",
+                damageSessionId = line.GetProperty("task").GetProperty("id").GetGuid(), workDescription = "Check device"
+            })
+        });
+        var orderRoute = Orders + "/" + draft.GetProperty("orderCode").GetString();
+        var version = (await fixture.Manager.GetFromJsonAsync<JsonElement>(route)).GetProperty("version").GetInt32();
+        var handover = new { version, lineIds, assigneeCodes = new[] { "TK_FOREIGN" } };
+        using var rejected = await fixture.Manager.PostAsJsonAsync(route + "/assignments",
+            handover with { lineIds = new[] { lineIds[0] } });
+        Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+        Assert.Equal("REPAIR_DRAFT_COMMON_ASSIGNEE_REQUIRED",
+            (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.True((await fixture.Staff.GetFromJsonAsync<JsonElement>(orderRoute)).GetProperty("canEditDraft").GetBoolean());
+
+        await Post(fixture.Manager, route + "/assignments", handover, HttpStatusCode.NoContent);
+        var order = await fixture.ForeignStaff.GetFromJsonAsync<JsonElement>(orderRoute);
+        Assert.True(order.GetProperty("canEditDraft").GetBoolean());
+        await Post(fixture.ForeignStaff, orderRoute + "/submit-draft", new
+        {
+            requestId = Guid.NewGuid(), version = order.GetProperty("version").GetInt32()
+        }, HttpStatusCode.NoContent);
+    }
+
+    [PostgreSqlFact]
     public async Task Selected_tasks_share_one_order_with_independent_device_details_and_results()
     {
         await using var fixture = await EquipmentStaffWorkflowTests.Fixture.CreateAsync();

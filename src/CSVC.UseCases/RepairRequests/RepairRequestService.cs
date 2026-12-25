@@ -222,6 +222,7 @@ public sealed class RepairRequestService(
             var deviceIds = selected.Select(x => x.DeviceId).ToArray();
             await transaction.LockDevicesAsync(deviceIds, token);
             await uow.DeviceOperationHolds.RequireUnheldForDisposalAsync(deviceIds, token);
+            await RequireCommonDraftAssigneeAsync(input.LineIds, assigneeIds, token);
             var now = clock.GetUtcNow();
             foreach (var line in selected)
             {
@@ -264,6 +265,25 @@ public sealed class RepairRequestService(
             request.Version++;
             return true;
         }, ct);
+
+    private async Task RequireCommonDraftAssigneeAsync(IReadOnlyList<Guid> lineIds, HashSet<Guid> assigneeIds, CancellationToken ct)
+    {
+        // All selected lines receive the same team. Only unchanged lines can limit who can manage the whole draft.
+        var unchanged = await attempts.FindAsync(a => a.Order.Status == ServiceWorkflowStatus.Created
+            && !lineIds.Contains(a.LineId)
+            && a.Order.RepairRequestAttempts.Any(other => lineIds.Contains(other.LineId)), ct);
+        if (unchanged.Count == 0) return;
+
+        var sessionIds = unchanged.Select(a => a.DamageSessionId).ToArray();
+        var members = (await taskAssignees.FindAsync(m => sessionIds.Contains(m.DamageSessionId)
+            && assigneeIds.Contains(m.AccountId), ct)).ToLookup(m => m.DamageSessionId, m => m.AccountId);
+        foreach (var draft in unchanged.GroupBy(a => a.OrderId))
+        {
+            if (!assigneeIds.Any(id => draft.All(a => members[a.DamageSessionId].Contains(id))))
+                throw new UseCaseException(FailureKind.Conflict, "REPAIR_DRAFT_COMMON_ASSIGNEE_REQUIRED",
+                    "Cần ít nhất một nhân viên phụ trách tất cả thiết bị trên cùng phiếu sửa chữa nháp.");
+        }
+    }
 
     public Task<string> StartAsync(string code, Guid taskId, StartRepairAttempt input, CancellationToken ct)
         => transaction.ExecuteAsync(async token =>
