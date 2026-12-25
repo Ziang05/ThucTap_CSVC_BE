@@ -320,13 +320,17 @@ public sealed partial class ServiceOrderService(
                 if (guard?.GuardState == ExportGuardState.AwaitingReturn)
                     throw Conflict("EXPORT_RETURN_PENDING", "Record return of the device before recording a maintenance or repair result.");
                 var input = request.Items.Single(x => x.ItemNo == item.ItemNo);
-                var receivedAt = item.ExecutionMethod == ExecutionMethod.External
-                    ? order.ExportSlips.SelectMany(slip => slip.Items)
-                        .Where(line => line.ServiceOrderItemId == item.Id && line.Result == ExportResult.Success)
-                        .Select(line => line.ReturnItem?.ReturnSlip?.ReceivedAt).Max()
+                // The same device may leave again after a return, even at the same recorded time.
+                var latestReturn = item.ExecutionMethod == ExecutionMethod.External
+                    ? order.ExportSlips.OrderByDescending(slip => slip.SequenceNo).SelectMany(slip => slip.Items)
+                        .FirstOrDefault(line => line.ServiceOrderItemId == item.Id && line.Result == ExportResult.Success)?.ReturnItem
                     : null;
+                var receivedAt = latestReturn?.ReturnSlip.ReceivedAt;
                 if (item.ExecutionMethod == ExecutionMethod.External && input.Result != ServiceItemStatus.NotExecuted && receivedAt is null)
                     throw Conflict("EXPORT_NOT_SUCCESSFUL", "External work requires a recorded export and return; use NotExecuted if the work did not take place.");
+                if (order.OrderType == ServiceOrderType.Repair && input.Result == ServiceItemStatus.Completed
+                    && latestReturn?.ConditionAtReturn == DeviceCondition.Damaged)
+                    throw Conflict("REPAIR_RETURN_DAMAGED", "Thiết bị vẫn hư hỏng khi nhập lại nên chưa thể ghi nhận sửa xong.");
                 var priorPeriodStatus = await maintenance.RecordResultLockedAsync(item, input.Result, input.PerformedOn, recordedAt, token);
                 item.ExecutionStatus = input.Result; item.ResultDescription = Clean(input.Description);
                 item.ResultRecordedByAccountId = actor; item.ResultRecordedAt = recordedAt;

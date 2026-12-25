@@ -158,6 +158,19 @@ public sealed class StandaloneRepairRequestTests
             items = new[] { new { itemNo = 1, conditionAtReturn = "Good" } }
         };
         await Post(fixture.Manager, "/api/v1/export-return-slips", returnInput, HttpStatusCode.Forbidden);
+        var inconsistent = new
+        {
+            returnInput.requestId, returnInput.exportSlipCode, returnInput.handoverPersonName,
+            returnInput.receivedByAccountCode, returnInput.receivedAt,
+            items = new[] { new { itemNo = 1, conditionAtReturn = "Damaged",
+                serviceResult = new { result = "Completed", description = "Fixed" } } }
+        };
+        await Post(fixture.Staff, "/api/v1/export-return-slips", inconsistent, HttpStatusCode.Conflict);
+        await fixture.InDb(async db =>
+        {
+            Assert.Null((await db.Set<DeviceDamageSession>().SingleAsync()).ClosedAt);
+            Assert.Equal(DeviceCondition.Damaged, (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-003")).Condition);
+        });
         await fixture.InDb(async db =>
         {
             (await db.Devices.SingleAsync(x => x.DeviceCode == "TB-ROLE-003")).Status = EntityStatus.Locked;

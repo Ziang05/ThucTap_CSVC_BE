@@ -501,7 +501,8 @@ public sealed class ServiceOrderApiTests
             Assert.Equal("ck_service_result_export_custody", error.ConstraintName);
         });
 
-        await f.CreateReturn(f.ReturnRequest(export.DisplayCode, [3]));
+        await f.CreateReturn(f.ReturnRequest(export.DisplayCode, [3],
+            type == ServiceOrderType.Repair ? DeviceCondition.Good : DeviceCondition.Damaged));
         await f.Results(order.DisplayCode, [new() { ItemNo = 3, Result = ServiceItemStatus.Completed, Description = "Returned and ready" }]);
         await Expect(await f.Staff.PostAsJsonAsync(route, new RecordServiceResultsRequest
         {
@@ -538,6 +539,47 @@ public sealed class ServiceOrderApiTests
     }
 
     [PostgreSqlFact]
+    public async Task Repair_return_cannot_precede_the_successful_export_of_any_selected_item()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var order = await f.CreateOrder(f.Request(ServiceOrderType.Repair));
+        await f.Approve(order.DisplayCode);
+        var export = await f.SeedPendingExport(order.DisplayCode, [2, 3]);
+        await f.ExportResults(export.DisplayCode, new() { RequestId = Guid.NewGuid(),
+            Items = [new() { ItemNo = 2, Result = ExportResult.Success, RecipientName = "A" }] });
+        var early = f.ReturnRequest(export.DisplayCode, [2, 3]);
+        f.Host.Clock.Advance(TimeSpan.FromSeconds(10));
+        await f.ExportResults(export.DisplayCode, new() { RequestId = Guid.NewGuid(),
+            Items = [new() { ItemNo = 3, Result = ExportResult.Success, RecipientName = "B" }] });
+
+        await Expect(await f.Staff.PostAsJsonAsync("/api/v1/export-return-slips", early, Json),
+            HttpStatusCode.BadRequest, "RETURN_BEFORE_EXPORT");
+        Assert.All((await f.GetExport(export.DisplayCode)).Items, line => Assert.False(line.Returned));
+        await f.CreateReturn(f.ReturnRequest(export.DisplayCode, [2, 3]));
+    }
+
+    [PostgreSqlFact]
+    public async Task Repair_completion_requires_a_good_return_for_the_latest_successful_export()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var order = await f.CreateOrder(f.Request(ServiceOrderType.Repair));
+        await f.Approve(order.DisplayCode);
+        var first = await f.CreateExport(order.DisplayCode, [2]);
+        await f.CreateReturn(f.ReturnRequest(first.DisplayCode, [2], DeviceCondition.Good));
+        var second = await f.CreateExport(order.DisplayCode, [2]);
+        await f.CreateReturn(f.ReturnRequest(second.DisplayCode, [2], DeviceCondition.Damaged));
+        var result = new RecordServiceResultsRequest { RequestId = Guid.NewGuid(),
+            Items = [new() { ItemNo = 2, Result = ServiceItemStatus.Completed, Description = "Fixed" }] };
+        await Expect(await f.Staff.PostAsJsonAsync(Root + "/" + order.DisplayCode + "/results", result, Json),
+            HttpStatusCode.Conflict, "REPAIR_RETURN_DAMAGED");
+        Assert.Equal(ServiceItemStatus.InProgress, (await f.GetOrder(order.DisplayCode)).Items.Single(i => i.ItemNo == 2).ExecutionStatus);
+
+        var third = await f.CreateExport(order.DisplayCode, [2]);
+        await f.CreateReturn(f.ReturnRequest(third.DisplayCode, [2], DeviceCondition.Good));
+        await f.Results(order.DisplayCode, result.Items);
+    }
+
+    [PostgreSqlFact]
     public async Task Partial_returns_are_exactly_once_and_distinguish_actor_receiver_and_times()
     {
         await using var f = await Fixture.CreateAsync(); var o = await f.CreateOrder(); await f.Approve(o.DisplayCode); var e = await f.CreateExport(o.DisplayCode);
@@ -548,7 +590,9 @@ public sealed class ServiceOrderApiTests
             receiver.AccountCode = legacyReceiverCode;
             await db.SaveChangesAsync();
         });
-        var request = f.ReturnRequest(e.DisplayCode, [2]); var first = await f.CreateReturn(request); var retry = await f.CreateReturn(request); Assert.Equal(first.DisplayCode, retry.DisplayCode);
+        var request = f.ReturnRequest(e.DisplayCode, [2]);
+        f.Host.Clock.Advance(TimeSpan.FromMinutes(5));
+        var first = await f.CreateReturn(request); var retry = await f.CreateReturn(request); Assert.Equal(first.DisplayCode, retry.DisplayCode);
         Assert.Equal(legacyReceiverCode, first.ReceivedByAccountCode); Assert.Equal("TK_STAFF", first.CreatedByAccountCode); Assert.True(first.ReceivedAt < first.CreatedAt);
         await Expect(await f.Staff.PostAsJsonAsync("/api/v1/export-return-slips", f.ReturnRequest(e.DisplayCode, [2]), Json), HttpStatusCode.Conflict);
         var second = await f.CreateReturn(f.ReturnRequest(e.DisplayCode, [3])); Assert.Equal(2, second.SequenceNo);
@@ -992,7 +1036,11 @@ public sealed class ServiceOrderApiTests
             }).ToList()
         };
         public CreateExportSlipRequest ExportRequest(string code, List<int>? items = null) => new() { RequestId = Guid.NewGuid(), ServiceOrderCode = code, FacilityCode = "NCC_WORKSHOP_A", ItemNos = items ?? [2, 3] };
-        public CreateExportReturnRequest ReturnRequest(string code, List<int> items) => new() { RequestId = Guid.NewGuid(), ExportSlipCode = code, HandoverPersonName = "Courier", ReceivedByAccountCode = "TK_MANAGER", ReceivedAt = Host.Clock.GetUtcNow().AddHours(-1), Items = items.Select(n => new ReturnItemRequest { ItemNo = n, ConditionAtReturn = DeviceCondition.Damaged }).ToList() };
+        public CreateExportReturnRequest ReturnRequest(string code, List<int> items, DeviceCondition condition = DeviceCondition.Damaged) => new()
+        {
+            RequestId = Guid.NewGuid(), ExportSlipCode = code, HandoverPersonName = "Courier", ReceivedByAccountCode = "TK_MANAGER",
+            ReceivedAt = Host.Clock.GetUtcNow(), Items = items.Select(n => new ReturnItemRequest { ItemNo = n, ConditionAtReturn = condition }).ToList()
+        };
         public async Task<ExportReturnDto> CreateReturn(CreateExportReturnRequest request) { using var response = await Staff.PostAsJsonAsync("/api/v1/export-return-slips", request, Json); var text = await response.Content.ReadAsStringAsync(); Assert.True(response.StatusCode == HttpStatusCode.Created, text); return JsonSerializer.Deserialize<ExportReturnDto>(text, Json)!; }
         public async Task<ExportSlipDto> CreateExport(string code, List<int>? items = null) { using var response = await Staff.PostAsJsonAsync(Exports, ExportRequest(code, items), Json); var text = await response.Content.ReadAsStringAsync(); Assert.True(response.StatusCode == HttpStatusCode.Created, text); return JsonSerializer.Deserialize<ExportSlipDto>(text, Json)!; }
         public async Task<ExportSlipDto> SeedPendingExport(string orderCode, List<int>? itemNumbers = null)

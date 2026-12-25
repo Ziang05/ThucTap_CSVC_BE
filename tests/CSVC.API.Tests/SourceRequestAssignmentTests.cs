@@ -122,7 +122,8 @@ public sealed class SourceRequestAssignmentTests
         Assert.False(awaiting.GetProperty("canCreateRepair").GetBoolean());
         var returned = await Read(await f.Staff.PostAsJsonAsync("/api/v1/export-return-slips",
             new { requestId = Guid.NewGuid(), exportSlipCode = exportCode, handoverPersonName = "Courier", receivedByAccountCode = "TK_MANAGER",
-                receivedAt = "2026-10-21T11:00:00Z", items = new[] { new { itemNo = 1, conditionAtReturn = "Good" } } }), HttpStatusCode.Created);
+                receivedAt = export.GetProperty("items")[0].GetProperty("resultRecordedAt").GetDateTimeOffset(),
+                items = new[] { new { itemNo = 1, conditionAtReturn = "Good" } } }), HttpStatusCode.Created);
         var open = await Read(await f.Manager.GetAsync(sessionRoute));
         Assert.Equal(JsonValueKind.Null, open.GetProperty("closedAt").ValueKind);
         Assert.False(open.GetProperty("awaitingReturn").GetBoolean());

@@ -5,6 +5,7 @@ using CSVC.Core.Devices;
 using CSVC.Core.ServiceOrders;
 using CSVC.UseCases.Abstractions.Persistence;
 using CSVC.UseCases.Common;
+using CSVC.UseCases.Exceptions;
 using CSVC.UseCases.ServiceOrders.DTOs;
 
 namespace CSVC.UseCases.ServiceOrders;
@@ -69,6 +70,9 @@ public sealed partial class ServiceOrderService
                 var line = export.Items.Single(l => l.ServiceOrderItemId == item.Id);
                 if (line.Result != ExportResult.Success || await returnItems.ExistsAsync(i => i.ExportSlipItemId == line.Id, token))
                     throw Conflict("EXPORT_ITEM_NOT_RETURNABLE", "Select successful export items that have not been returned.");
+                if (order.OrderType == ServiceOrderType.Repair && slip.ReceivedAt < (line.ResultRecordedAt ?? export.CreatedAt))
+                    throw new UseCaseException(FailureKind.Validation, "RETURN_BEFORE_EXPORT",
+                        "Thời gian nhận lại thiết bị không được trước thời gian ghi nhận xuất.");
                 var guard = await OwnGuardAsync(item, line, ExportGuardState.AwaitingReturn, token);
                 var input = request.Items.Single(i => i.ItemNo == item.ItemNo);
                 var returned = new ExportReturnSlipItem { ReturnSlipId = slip.Id, ExportSlipId = export.Id, ExportSlipItemId = line.Id,
