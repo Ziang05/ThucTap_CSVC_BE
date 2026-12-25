@@ -82,7 +82,7 @@ public sealed record InventoryInspectorDto(InventoryPersonDto Person, int Checke
 public sealed record InventoryProgressDto(int Total, int Checked, int Exists, int NotExists, int Unchecked, long ResultsVersion,
     IReadOnlyList<InventoryInspectorDto> Inspectors);
 public sealed record InventoryRevisionDto(Guid Id, int RevisionNo, string Status, DateTimeOffset PlannedStartAt,
-    DateTimeOffset? PlannedEndAt, int Version, string? Reason, string? DiffData,
+    DateTimeOffset? PlannedEndAt, int Version, string? Reason, string? RejectionReason, string? DiffData,
     IReadOnlyList<InventoryPersonDto> Assignees, IReadOnlyList<InventoryPlanItemDto> Items);
 public sealed record InventorySlipDto(InventoryPlanDto Plan, IReadOnlyList<InventoryRevisionDto> Revisions,
     InventoryProgressDto Progress, IReadOnlyList<InventoryResultDto> Results, DateTimeOffset? StartedAt,

@@ -60,6 +60,8 @@ Base path: `/api/v1/inventory-slips`; `{id}`, `{revisionId}`, `{itemId}` là UUI
 | 15 | `GET /{id}/report` JSON DRAFT/OFFICIAL; `GET /{id}/report.csv` UTF-8 BOM, chống CSV formula injection. |
 | 16 | `PATCH /{id}/items/{itemId}/result` sửa Có↔Không có version/lý do/idempotency. |
 
+QTTB xem lý do đề nghị trong `revisions[].reason` và lý do trưởng phòng từ chối trong `revisions[].rejectionReason`. Lịch sử phiếu trả lý do từ chối tương ứng ở `reasonCode` của sự kiện `REJECT_PLAN`. Phòng ban nhận kế hoạch công bố và không nhận các lý do nội bộ này.
+
 Mỗi lần sửa trong `corrections` của biên bản tạm và chính thức có `deviceCode` lấy từ mã thiết bị trong phiên bản kế hoạch đã kiểm. Lịch sử từng thiết bị cũng trả trường này. CSV giữ `Corrections: result ID` và thêm cột `Device code` cuối mỗi dòng sửa.
 
 Endpoint policy: `GET/PUT /api/v1/inventory-notice-policy`, `GET /api/v1/inventory-notice-policy/history`.

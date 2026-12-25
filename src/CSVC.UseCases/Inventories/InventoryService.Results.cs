@@ -75,7 +75,16 @@ public sealed partial class InventoryService
     public async Task<PagedResult<InventoryHistoryDto>> HistoryAsync(Guid id, int page, int pageSize, CancellationToken ct)
     {
         var actor = await ActorAsync(ct); Equipment(actor); Page(page, pageSize);
-        await LoadAsync(id, actor, false, ct); return await repo.HistoryAsync(id, page, pageSize, ct);
+        var slip = await LoadAsync(id, actor, false, ct);
+        var events = await repo.HistoryAsync(id, page, pageSize, ct);
+        // Rejection reasons are stored on revisions, including for existing history rows.
+        var reasons = slip.Revisions.Where(r => r.Status == InventoryStates.Rejected)
+            .ToDictionary(r => "REVISION:" + r.Id, r => r.RejectionReason);
+        return events with
+        {
+            Items = events.Items.Select(entry => entry.ActionCode == "REJECT_PLAN" && reasons.TryGetValue(entry.TargetKey, out var reason)
+                ? entry with { ReasonCode = reason } : entry).ToArray()
+        };
     }
     public async Task<PagedResult<InventoryItemHistoryDto>> ItemHistoryAsync(Guid id, Guid itemId, int page, int pageSize, CancellationToken ct)
     {
@@ -134,7 +143,7 @@ public sealed partial class InventoryService
     private static InventoryPlanItemDto ItemDto(InventoryPlanItem i) => new(i.Id, i.DeviceId, i.DeviceCodeSnapshot,
         i.DeviceNameSnapshot, i.SerialSnapshot, i.QuantitySnapshot, i.DepartmentIdSnapshot, i.AreaIdSnapshot, i.AreaPathSnapshot, i.CapturedAt);
     private static InventoryRevisionDto RevisionDto(InventoryPlanRevision r) => new(r.Id, r.RevisionNo, r.Status, r.PlannedStartAt,
-        r.PlannedEndAt, r.Version, r.ChangeReason, r.DiffData, r.Assignees.OrderBy(x => x.AccountCodeSnapshot)
+        r.PlannedEndAt, r.Version, r.ChangeReason, r.RejectionReason, r.DiffData, r.Assignees.OrderBy(x => x.AccountCodeSnapshot)
             .Select(x => Person(x.AccountId, x.AccountCodeSnapshot, x.NameSnapshot)).ToArray(),
         r.Items.OrderBy(x => x.DeviceCodeSnapshot).Select(ItemDto).ToArray());
     private static InventoryPlanDto Plan(InventorySlip s, InventoryPlanRevision r) => new(s.Id, s.DisplayCode, s.Status,

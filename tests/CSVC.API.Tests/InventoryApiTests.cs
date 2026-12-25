@@ -231,6 +231,43 @@ public sealed class InventoryApiTests
     }
 
     [PostgreSqlFact]
+    public async Task Staff_can_review_each_rejection_reason_without_exposing_it_to_the_department()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var slip = await f.Publish(await f.Create());
+        var route = Route(slip.Plan.SlipId);
+        var reasons = new[] { "Trùng lịch phòng", "Chưa đủ nhân sự" };
+        foreach (var reason in reasons)
+        {
+            var request = f.UpdateBody(slip.Plan.Version);
+            request.Reason = "Đề nghị dời lịch";
+            request.PlannedStartAt = f.Host.Clock.GetUtcNow().AddDays(6);
+            request.PlannedEndAt = null;
+            var proposed = await Body<InventorySlipDto>(await f.Staff.PostAsJsonAsync(route + "/revisions", request));
+            var draft = proposed.Revisions.Last();
+            Assert.Null(draft.RejectionReason);
+            slip = await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(
+                route + $"/revisions/{draft.Id}/reject", Reason(proposed.Plan.Version, reason)));
+        }
+
+        var detail = await Body<InventorySlipDto>(await f.Staff.GetAsync(route));
+        var history = await Body<CSVC.UseCases.Common.PagedResult<InventoryHistoryDto>>(await f.Staff.GetAsync(route + "/history"));
+        Assert.Equal(1, detail.Plan.RevisionNo);
+        Assert.Null(detail.Revisions[0].RejectionReason);
+        Assert.Equal(reasons, detail.Revisions.Skip(1).Select(r => r.RejectionReason));
+        foreach (var revision in detail.Revisions.Skip(1))
+        {
+            Assert.Equal("Đề nghị dời lịch", revision.Reason);
+            var entry = Assert.Single(history.Items, h => h.ActionCode == "REJECT_PLAN" && h.TargetKey == $"REVISION:{revision.Id}");
+            Assert.Equal(revision.RejectionReason, entry.ReasonCode);
+        }
+        var department = await Body<JsonElement>(await f.Pb.GetAsync(route));
+        Assert.False(department.TryGetProperty("revisions", out _));
+        Assert.False(department.TryGetProperty("rejectionReason", out _));
+        await Expect(await f.Pb.GetAsync(route + "/history"), HttpStatusCode.Forbidden);
+    }
+
+    [PostgreSqlFact]
     public async Task Publication_checks_source_changes_notice_policy_recipients_and_overlap()
     {
         await using var f = await Fixture.CreateAsync(); var slip = await f.Create();
