@@ -22,6 +22,8 @@ public sealed class InventoryApiTests
     private const string Root = "/api/v1/inventory-slips";
     private static string Route(Guid id) => $"{Root}/{id}";
     private static InventoryCommand Command(int version) => new() { RequestId = Guid.NewGuid(), ExpectedVersion = version };
+    private static CompleteInventoryRequest Complete(int version, long resultsVersion)
+        => new() { RequestId = Guid.NewGuid(), ExpectedVersion = version, ExpectedResultsVersion = resultsVersion };
     private static InventoryReasonRequest Reason(int version, string reason = "Recheck plan") => new() { RequestId = Guid.NewGuid(), ExpectedVersion = version, Reason = reason };
     private static RecordInventoryResultRequest Record(bool value = true) => new() { RequestId = Guid.NewGuid(), Exists = value };
     private static CorrectInventoryResultRequest Correction(int version, bool value = false) => new() { RequestId = Guid.NewGuid(), ExpectedVersion = version, NewExists = value, Reason = "Verified again" };
@@ -108,12 +110,12 @@ public sealed class InventoryApiTests
         await Expect(await f.Editor.PostAsJsonAsync(route + $"/items/{item}/results", first), HttpStatusCode.Conflict, "IDEMPOTENCY_CONFLICT");
         await Expect(await f.Editor.PatchAsJsonAsync(route + $"/items/{item}/result", Correction(0, true)), HttpStatusCode.Conflict, "RESULT_CHANGED");
         await Expect(await f.Editor.PatchAsJsonAsync(route + $"/items/{item}/result", Correction(1)), HttpStatusCode.BadRequest, "VALUE_UNCHANGED");
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Command(2)), HttpStatusCode.Conflict, "INVENTORY_HAS_UNCHECKED_ITEMS");
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Complete(2, 2)), HttpStatusCode.Conflict, "INVENTORY_HAS_UNCHECKED_ITEMS");
         var progress = await f.Manager.GetFromJsonAsync<InventoryProgressDto>(route + "/progress");
         Assert.Equal(f.StaffId, Assert.Single(progress!.Inspectors).Person.AccountId); Assert.Equal(1, progress.NotExists);
         await Body<InventoryResultDto>(await f.Editor.PostAsJsonAsync(route + $"/items/{slip.Plan.Items[1].Id}/results", Record()));
-        await Expect(await f.Staff.PostAsJsonAsync(route + "/complete", Command(2)), HttpStatusCode.Forbidden);
-        var complete = Command(2);
+        await Expect(await f.Staff.PostAsJsonAsync(route + "/complete", Complete(2, 3)), HttpStatusCode.Forbidden);
+        var complete = Complete(2, 3);
         slip = await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", complete));
         Assert.Equal("COMPLETED", slip.Plan.Status); Assert.Equal(2, slip.Progress.Inspectors.Count);
         await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", complete));
@@ -233,6 +235,36 @@ public sealed class InventoryApiTests
     }
 
     [PostgreSqlFact]
+    public async Task Completion_requires_the_reviewed_results_even_if_totals_are_unchanged()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var slip = await f.Start();
+        var route = Route(slip.Plan.SlipId);
+        var first = route + $"/items/{slip.Plan.Items[0].Id}";
+        var second = route + $"/items/{slip.Plan.Items[1].Id}";
+        await Expect(await f.Staff.PostAsJsonAsync(first + "/results", Record()), HttpStatusCode.OK);
+        await Expect(await f.Staff.PostAsJsonAsync(second + "/results", Record(false)), HttpStatusCode.OK);
+        var reviewed = await Body<InventorySlipDto>(await f.Manager.GetAsync(route));
+        var stale = Complete(reviewed.Plan.Version, reviewed.Progress.ResultsVersion);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Command(reviewed.Plan.Version)), HttpStatusCode.BadRequest);
+
+        await Expect(await f.Editor.PatchAsJsonAsync(first + "/result", Correction(0)), HttpStatusCode.OK);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", stale), HttpStatusCode.Conflict, "INVENTORY_RESULTS_CHANGED");
+        await Expect(await f.Editor.PatchAsJsonAsync(second + "/result", Correction(0, true)), HttpStatusCode.OK);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", stale), HttpStatusCode.Conflict, "INVENTORY_RESULTS_CHANGED");
+
+        var current = await Body<InventorySlipDto>(await f.Manager.GetAsync(route));
+        Assert.Equal("IN_PROGRESS", current.Plan.Status);
+        Assert.Equal(reviewed.Progress.Exists, current.Progress.Exists);
+        Assert.Equal(reviewed.Progress.ResultsVersion + 2, current.Progress.ResultsVersion);
+        var confirm = Complete(current.Plan.Version, current.Progress.ResultsVersion);
+        var completed = await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", confirm));
+        Assert.Equal("COMPLETED", completed.Plan.Status);
+        Assert.Equal(current.Results, completed.Results);
+        await f.InDb(async db => Assert.Equal(1, await db.InventoryHistories.CountAsync(x => x.ActionCode == "COMPLETE")));
+    }
+
+    [PostgreSqlFact]
     public async Task Concurrent_first_writes_corrections_retries_and_completion_are_serialized()
     {
         await using var f = await Fixture.CreateAsync(); var slip = await f.Start(); var route = Route(slip.Plan.SlipId); var item = slip.Plan.Items[0].Id;
@@ -243,9 +275,17 @@ public sealed class InventoryApiTests
         var second = slip.Plan.Items[1].Id; var request = Record();
         var retries = await Task.WhenAll(f.Staff.PostAsJsonAsync(route + $"/items/{second}/results", request), f.Staff.PostAsJsonAsync(route + $"/items/{second}/results", request));
         foreach (var response in retries) await Expect(response, HttpStatusCode.OK);
-        var final = await Task.WhenAll(f.Manager.PostAsJsonAsync(route + "/complete", Command(2)), f.Editor.PatchAsJsonAsync(route + $"/items/{item}/result", Correction(1, true)));
-        await Expect(final[0], HttpStatusCode.OK);
-        Assert.Contains(final[1].StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.Conflict });
+        var final = await Task.WhenAll(f.Manager.PostAsJsonAsync(route + "/complete", Complete(2, 3)), f.Editor.PatchAsJsonAsync(route + $"/items/{item}/result", Correction(1, true)));
+        if (final[1].StatusCode == HttpStatusCode.OK)
+        {
+            await Expect(final[0], HttpStatusCode.Conflict, "INVENTORY_RESULTS_CHANGED");
+            await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Complete(2, 4)), HttpStatusCode.OK);
+        }
+        else
+        {
+            await Expect(final[0], HttpStatusCode.OK);
+            await Expect(final[1], HttpStatusCode.Conflict, "INVENTORY_COMPLETED");
+        }
         await f.InDb(async db =>
         {
             Assert.Equal(2, await db.InventoryResults.CountAsync());
@@ -274,7 +314,7 @@ public sealed class InventoryApiTests
         await f.UnfailTable("inventory_item_history");
         await Body<InventoryResultDto>(await f.Editor.PostAsJsonAsync(route + $"/items/{slip.Plan.Items[1].Id}/results", Record()));
         await f.FailTable("inventory_history");
-        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Command(2)), HttpStatusCode.ServiceUnavailable);
+        await Expect(await f.Manager.PostAsJsonAsync(route + "/complete", Complete(2, 2)), HttpStatusCode.ServiceUnavailable);
         await f.InDb(async db => Assert.Equal("IN_PROGRESS", (await db.InventorySlips.SingleAsync()).Status));
     }
 
@@ -290,7 +330,7 @@ public sealed class InventoryApiTests
         await f.RejectSql("UPDATE inventory_item_history SET reason='tampered'");
         await f.RejectSql("DELETE FROM inventory_history");
         await f.RejectSql("UPDATE inventory_results SET \"exists\"=false,version=version+1,last_corrected_by_account_id='" + f.PbId + "',last_corrected_at=checked_at");
-        await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", Command(2)));
+        await Body<InventorySlipDto>(await f.Manager.PostAsJsonAsync(route + "/complete", Complete(2, 2)));
         await f.RejectSql("UPDATE inventory_slips SET status='IN_PROGRESS',version=version+1");
         await f.RejectSql("DELETE FROM inventory_results");
         await f.RejectSql("UPDATE inventory_results SET \"exists\"=false,version=version+1,last_corrected_by_account_id=checked_by_account_id,last_corrected_at=checked_at");

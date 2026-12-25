@@ -182,11 +182,13 @@ public sealed partial class InventoryService(IEquipmentInventoryRepository repo,
             return Task.CompletedTask;
         }, ct);
 
-    public Task<InventorySlipDto> CompleteAsync(Guid id, InventoryCommand request, CancellationToken ct)
+    public Task<InventorySlipDto> CompleteAsync(Guid id, CompleteInventoryRequest request, CancellationToken ct)
         => ChangeAsync(id, request, "COMPLETE", request, true, (slip, actor, _) =>
         {
             State(slip, InventoryStates.InProgress); var progress = Progress(Active(slip));
             if (progress.Total == 0 || progress.Unchecked != 0) throw Conflict("INVENTORY_HAS_UNCHECKED_ITEMS", "Every item must have a result before completion.");
+            if (request.ExpectedResultsVersion != progress.ResultsVersion)
+                throw Conflict("INVENTORY_RESULTS_CHANGED", "Results changed. Review the latest results before completing the inventory.");
             slip.Status = InventoryStates.Completed; slip.CompletedByAccountId = actor.Id; slip.CompletedAt = clock.GetUtcNow();
             return Task.CompletedTask;
         }, ct);

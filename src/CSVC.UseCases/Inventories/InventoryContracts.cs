@@ -9,6 +9,10 @@ public class InventoryCommand
     public Guid RequestId { get; set; }
     [Required, Range(0, int.MaxValue)] public int? ExpectedVersion { get; set; }
 }
+public sealed class CompleteInventoryRequest : InventoryCommand
+{
+    [Required, Range(0, long.MaxValue)] public long? ExpectedResultsVersion { get; set; }
+}
 public sealed class CreateInventoryRequest
 {
     public Guid RequestId { get; set; }
@@ -75,7 +79,7 @@ public sealed record InventoryPlanDto(Guid SlipId, string DisplayCode, string St
 public sealed record InventoryResultDto(Guid ItemId, bool Exists, InventoryPersonDto CheckedBy,
     DateTimeOffset CheckedAt, Guid? LastCorrectedByAccountId, DateTimeOffset? LastCorrectedAt, int Version);
 public sealed record InventoryInspectorDto(InventoryPersonDto Person, int CheckedItems, DateTimeOffset FirstCheckedAt);
-public sealed record InventoryProgressDto(int Total, int Checked, int Exists, int NotExists, int Unchecked,
+public sealed record InventoryProgressDto(int Total, int Checked, int Exists, int NotExists, int Unchecked, long ResultsVersion,
     IReadOnlyList<InventoryInspectorDto> Inspectors);
 public sealed record InventoryRevisionDto(Guid Id, int RevisionNo, string Status, DateTimeOffset PlannedStartAt,
     DateTimeOffset? PlannedEndAt, int Version, string? Reason, string? DiffData,
@@ -112,7 +116,7 @@ public interface IInventoryService
     Task<InventorySlipDto> RejectRevisionAsync(Guid id, Guid revisionId, InventoryReasonRequest request, CancellationToken ct);
     Task<InventorySlipDto> CancelAsync(Guid id, InventoryReasonRequest request, CancellationToken ct);
     Task<InventorySlipDto> StartAsync(Guid id, InventoryCommand request, CancellationToken ct);
-    Task<InventorySlipDto> CompleteAsync(Guid id, InventoryCommand request, CancellationToken ct);
+    Task<InventorySlipDto> CompleteAsync(Guid id, CompleteInventoryRequest request, CancellationToken ct);
     Task<InventoryResultDto> RecordAsync(Guid id, Guid itemId, RecordInventoryResultRequest request, CancellationToken ct);
     Task<InventoryResultDto> CorrectAsync(Guid id, Guid itemId, CorrectInventoryResultRequest request, CancellationToken ct);
     Task<InventoryProgressDto> ProgressAsync(Guid id, CancellationToken ct);

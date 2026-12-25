@@ -82,10 +82,16 @@ Tạo phiếu:
 
 Bỏ `deviceIds` hoặc gửi null: server lấy các device đang thuộc phòng ban. Gửi `[]`: nháp rỗng hợp lệ nhưng không thể duyệt. Có thể chọn danh sách con, tối đa 2.000 device; assignees tối đa 100. Duplicate/empty UUID bị từ chối. Snapshot vẫn có thể chứa thiết bị đang BT/SC/PX/TH; module không kiểm/ghi holds hoặc tình trạng hoạt động của thiết bị.
 
-Sửa nháp/propose nhận các trường như trên, thêm `expectedVersion`. Propose bắt buộc `reason`; lịch trong tương lai, end nếu có phải sau start. Mutation publish/start/complete nhận:
+Sửa nháp/propose nhận các trường như trên, thêm `expectedVersion`. Propose bắt buộc `reason`; lịch trong tương lai, end nếu có phải sau start. Mutation publish/start nhận:
 
 ```json
 { "requestId": "<new-uuid>", "expectedVersion": 0 }
+```
+
+Khi chốt, gửi thêm `expectedResultsVersion` lấy từ `progress.resultsVersion` của bản đang xem. Mỗi lần ghi hoặc sửa tăng giá trị này một đơn vị. Nếu kết quả đã thay đổi, API trả 409 `INVENTORY_RESULTS_CHANGED`. Tải lại phiếu và để trưởng phòng xác nhận lại trước khi chốt.
+
+```json
+{ "requestId": "<new-uuid>", "expectedVersion": 2, "expectedResultsVersion": 3 }
 ```
 
 Ghi kết quả đầu tiên:

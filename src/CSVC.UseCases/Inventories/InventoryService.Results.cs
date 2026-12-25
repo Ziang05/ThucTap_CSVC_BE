@@ -147,6 +147,8 @@ public sealed partial class InventoryService
     {
         var results = r.Items.Where(x => x.Result is not null).Select(x => x.Result!).ToArray();
         return new(r.Items.Count, results.Length, results.Count(x => x.Exists), results.Count(x => !x.Exists), r.Items.Count - results.Length,
+            // After start, results cannot be removed. Each first check and each correction advances this sum by one.
+            results.Sum(x => 1L + x.Version),
             results.GroupBy(x => x.CheckedByAccountId).Select(x => new InventoryInspectorDto(Person(x.Key, x.First().CheckerCodeSnapshot,
                 x.First().CheckerNameSnapshot), x.Count(), x.Min(v => v.CheckedAt))).OrderBy(x => x.FirstCheckedAt).ThenBy(x => x.Person.AccountId).ToArray());
     }
