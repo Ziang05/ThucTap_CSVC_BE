@@ -307,11 +307,19 @@ public sealed class StandaloneRepairRequestTests
         var heldTask = Assert.Single(heldTasks.GetProperty("items").EnumerateArray());
         Assert.False(heldTask.GetProperty("canCreateRepair").GetBoolean());
         Assert.Equal("DeviceInLoan", heldTask.GetProperty("creationBlock").GetString());
+        var blocked = (await fixture.Staff.GetFromJsonAsync<JsonElement>(route)).GetProperty("lines")[0].GetProperty("task");
+        Assert.False(blocked.GetProperty("canStart").GetBoolean());
+        Assert.Equal("DeviceInLoan", blocked.GetProperty("creationBlock").GetString());
+        await Post(fixture.Staff, route + "/tasks/" + taskId + "/attempts",
+            new { requestId = Guid.NewGuid(), method = "OnSite" }, HttpStatusCode.Conflict);
         await fixture.InDb(async db =>
         {
             db.DeviceOperationHolds.Remove(await db.DeviceOperationHolds.SingleAsync(x => x.DeviceCode == deviceCode));
             await db.SaveChangesAsync();
         });
+        var released = (await fixture.Staff.GetFromJsonAsync<JsonElement>(route)).GetProperty("lines")[0].GetProperty("task");
+        Assert.True(released.GetProperty("canStart").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, released.GetProperty("creationBlock").ValueKind);
         Assert.Equal(1, (await fixture.Staff.GetFromJsonAsync<JsonElement>(tasks)).GetProperty("totalCount").GetInt32());
         Assert.Equal(1, (await fixture.Department.GetFromJsonAsync<JsonElement>(tasks)).GetProperty("totalCount").GetInt32());
         Assert.Equal(0, (await fixture.Receiver.GetFromJsonAsync<JsonElement>(tasks)).GetProperty("totalCount").GetInt32());

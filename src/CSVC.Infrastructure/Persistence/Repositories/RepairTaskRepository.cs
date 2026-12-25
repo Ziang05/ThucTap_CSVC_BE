@@ -11,6 +11,29 @@ namespace CSVC.Infrastructure.Persistence.Repositories;
 
 public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRepository
 {
+    private IQueryable<RepairTaskDevice> TaskDevices() =>
+        from device in context.Devices
+        let heldFor = context.DeviceOperationHolds.Where(hold => hold.DeviceId == device.Id)
+            .Select(hold => (DeviceOperationKind?)hold.OperationKind).FirstOrDefault()
+        select new RepairTaskDevice
+        {
+            Id = device.Id, DepartmentId = device.DepartmentId, DeviceCode = device.DeviceCode,
+            Name = device.Name, Condition = device.Condition,
+            CreationBlock = device.Status != EntityStatus.Active ? RepairTaskCreationBlock.DeviceLocked
+                : device.Quantity != 1 ? RepairTaskCreationBlock.DeviceNotReceived
+                : device.Condition == DeviceCondition.Missing ? RepairTaskCreationBlock.DeviceMissing
+                : context.Set<ExportDeviceGuard>().Any(hold => hold.DeviceId == device.Id) ? RepairTaskCreationBlock.DeviceInExport
+                : heldFor == DeviceOperationKind.Loan ? RepairTaskCreationBlock.DeviceInLoan
+                : heldFor == DeviceOperationKind.Transfer ? RepairTaskCreationBlock.DeviceInTransfer
+                : heldFor == DeviceOperationKind.Receipt ? RepairTaskCreationBlock.DeviceInReceipt
+                : heldFor != null || context.Set<ServiceOrderDeviceHold>().Any(hold => hold.DeviceId == device.Id)
+                    ? RepairTaskCreationBlock.DeviceInService
+                : null
+        };
+
+    public async Task<IReadOnlyDictionary<Guid, RepairTaskDevice>> GetDevicesAsync(Guid[] deviceIds, CancellationToken ct)
+        => await TaskDevices().Where(device => deviceIds.Contains(device.Id)).ToDictionaryAsync(device => device.Id, ct);
+
     public async Task<PagedResult<RepairTaskRow>> ListAsync(RepairTaskQuery query, Guid viewerId,
         Guid? assigneeId, Guid? requestingDepartmentId, CancellationToken ct)
     {
@@ -53,7 +76,7 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
         var activeOrders = orderItems.Where(item => item.Status != ServiceWorkflowStatus.Canceled);
         var tasks =
             from session in context.Set<DeviceDamageSession>()
-            join device in context.Devices on session.DeviceId equals device.Id
+            join device in TaskDevices() on session.DeviceId equals device.Id
             join line in context.Set<RepairRequestLine>() on session.RepairRequestLineId equals (Guid?)line.Id into lines
             from line in lines.DefaultIfEmpty()
             join request in context.Set<RepairRequest>() on (Guid?)line.RequestId equals (Guid?)request.Id into requests
@@ -85,8 +108,6 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
             let inProgress = activeOrders.Any(item => item.SessionId == session.Id && item.Result == ServiceItemStatus.InProgress)
             let pendingApproval = activeOrders.Any(item => item.SessionId == session.Id && item.Status == ServiceWorkflowStatus.PendingApproval)
             let hasDraft = activeOrders.Any(item => item.SessionId == session.Id && item.Status == ServiceWorkflowStatus.Created)
-            let heldFor = context.DeviceOperationHolds.Where(hold => hold.DeviceId == device.Id)
-                .Select(hold => (DeviceOperationKind?)hold.OperationKind).FirstOrDefault()
             select new
             {
                 session.Id, LineId = session.RepairRequestLineId, RequestCode = request.Code, RequestTitle = request.Title, WorkDescription = line.Description,
@@ -112,18 +133,8 @@ public sealed class RepairTaskRepository(CsvcDbContext context) : IRepairTaskRep
                     : hasDraft ? RepairTaskCreationBlock.DraftExists
                     : session.RepairRequestLineId != null && !assignedToViewer
                         ? RepairTaskCreationBlock.AssigneeRequired
-                    : device.Status != EntityStatus.Active ? RepairTaskCreationBlock.DeviceLocked
-                    : device.Quantity != 1 ? RepairTaskCreationBlock.DeviceNotReceived
-                    : device.Condition == DeviceCondition.Missing ? RepairTaskCreationBlock.DeviceMissing
-                    : context.Set<ExportDeviceGuard>().Any(hold => hold.DeviceId == device.Id) ? RepairTaskCreationBlock.DeviceInExport
-                    : heldFor == DeviceOperationKind.Loan ? RepairTaskCreationBlock.DeviceInLoan
-                    : heldFor == DeviceOperationKind.Transfer ? RepairTaskCreationBlock.DeviceInTransfer
-                    : heldFor == DeviceOperationKind.Receipt ? RepairTaskCreationBlock.DeviceInReceipt
-                    : heldFor != null || context.Set<ServiceOrderDeviceHold>().Any(hold => hold.DeviceId == device.Id)
-                        ? RepairTaskCreationBlock.DeviceInService
-                    : session.RepairRequestLineId == null && device.Condition != DeviceCondition.Damaged
-                        ? RepairTaskCreationBlock.DeviceNotDamaged
-                    : null
+                    : device.CreationBlock ?? (session.RepairRequestLineId == null && device.Condition != DeviceCondition.Damaged
+                        ? RepairTaskCreationBlock.DeviceNotDamaged : null)
             };
 
         if (query.OpenOnly)

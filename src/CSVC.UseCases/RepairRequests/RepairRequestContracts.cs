@@ -37,6 +37,7 @@ public sealed record RepairTaskDetail(Guid Id, string AssigneeCode, string Assig
     DateTimeOffset AssignedAt, bool SessionClosed, bool CanStart)
 {
     public IReadOnlyList<RepairOption> Assignees { get; init; } = [];
+    public RepairTaskCreationBlock? CreationBlock { get; init; }
 }
 
 public sealed record RepairAttemptDetail(string Code, ExecutionMethod Method, ServiceWorkflowStatus Status,

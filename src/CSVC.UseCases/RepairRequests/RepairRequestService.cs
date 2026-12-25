@@ -108,7 +108,7 @@ public sealed class RepairRequestService(
         var manager = actor.Role == RoleCodes.EquipmentManager;
         var open = !request.ClosedAt.HasValue;
         var deviceIds = visible.Select(x => x.DeviceId).ToArray();
-        var devices = (await uow.Devices.FindAsync(x => deviceIds.Contains(x.Id), ct)).ToDictionary(x => x.Id);
+        var devices = await tasks.GetDevicesAsync(deviceIds, ct);
         var openSessions = manager && open
             ? (await sessions.FindAsync(x => deviceIds.Contains(x.DeviceId) && x.ClosedAt == null, ct)).ToDictionary(x => x.DeviceId)
             : [];
@@ -127,10 +127,14 @@ public sealed class RepairRequestService(
             {
                 var members = team[session.Id].Select(id => assignees[id])
                     .OrderBy(x => x.AccountCode).Select(x => new RepairOption(x.AccountCode, profiles[x.UserProfileId].FullName)).ToArray();
-                task = new(session.Id, members[0].Code, members[0].Name,
-                    session.RepairAssignedAt!.Value, session.ClosedAt.HasValue,
-                    open && session.ClosedAt is null && !line.Stopped && actor.Role == RoleCodes.EquipmentStaff
-                    && team[session.Id].Contains(actor.Id) && CanStart(documents)) { Assignees = members };
+                var canAttempt = open && session.ClosedAt is null && !line.Stopped && actor.Role == RoleCodes.EquipmentStaff
+                    && team[session.Id].Contains(actor.Id) && CanStart(documents);
+                task = new(session.Id, members[0].Code, members[0].Name, session.RepairAssignedAt!.Value,
+                    session.ClosedAt.HasValue, canAttempt && device.CreationBlock is null)
+                {
+                    Assignees = members,
+                    CreationBlock = canAttempt ? device.CreationBlock : null
+                };
             }
 
             var canAssign = manager && open && !line.Stopped;
